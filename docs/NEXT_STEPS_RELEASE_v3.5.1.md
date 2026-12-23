@@ -1,6 +1,6 @@
-# 🚀 Next Steps: Release v3.5.1 & Partnership Fulfillment
+# 🚀 Next Steps: Release v3.5.1
 
-Panduan 5 langkah tersusun secara runtut untuk menyelesaikan proses rilis dan partnership:
+Panduan 3 langkah tersusun secara runtut untuk menyelesaikan proses rilis:
 
 ---
 
@@ -37,19 +37,3 @@ npm view cybermes-mcp version
 # Output diharapkan: 3.5.1
 ```
 Cek juga halaman rilis di: [GitHub Releases v3.5.1](https://github.com/Zyrexnn/Cybermes/releases/tag/v3.5.1)
-
----
-
-### 4. Broadcast Pengumuman Sponsorship (Placement 3)
-Gunakan draft siap pakai dari file [docs/announcements/2026-11-13-infistar-sponsorship.md](file:///home/ikhsan/Documents/Cybermes/docs/announcements/2026-11-13-infistar-sponsorship.md):
-1. **GitHub Discussions:** Buat postingan kategori *Announcements* di repository.
-2. **Telegram / Discord Komunitas:** Kirim pesan broadcast ringkas + lampirkan file banner `assets/sponsors/infistar_banner.png` atau QR `assets/sponsors/infistar_qr.png`.
-3. **Twitter (X):** Posting tweet pengumuman dengan tag `@infistar_ai`.
-
----
-
-### 5. Kirim Bukti Pemenuhan ke Pihak Infistar
-Kirimkan email balasan ke pihak Infistar untuk melaporkan bahwa ke-3 placement wajib sudah live:
-1. **README Placement:** `https://github.com/Zyrexnn/Cybermes#readme` *(banner + placement copy)*
-2. **Documentation Placement:** `https://github.com/Zyrexnn/Cybermes/blob/main/docs/INFISTAR_SETUP.md` *(promosi gateway & referral URL)*
-3. **Announcement Placement:** Tautan ke postingan pengumuman (GitHub Discussions / Telegram / Twitter)

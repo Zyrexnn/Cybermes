@@ -39,12 +39,8 @@ Cybermes `v3.5.1` introduces an automated update system for the NPM package, nat
 
 ---
 
-### 📖 Documentation & Sponsorship
+### 📖 Documentation
 
-- **Infistar AI Gateway Integration**:
-  - Added official sponsorship placement, banner, and QR assets ([README.md](file:///home/ikhsan/Documents/Cybermes/README.md), [assets/sponsors/](file:///home/ikhsan/Documents/Cybermes/assets/sponsors/)).
-  - Published integration guide and environment templates for 200+ upstream LLM models ([docs/INFISTAR_SETUP.md](file:///home/ikhsan/Documents/Cybermes/docs/INFISTAR_SETUP.md)).
-  - Published release announcement on [GitHub Discussions #81](https://github.com/Zyrexnn/Cybermes/discussions/81).
 - **Attribution & Code Hygiene**:
   - Overhauled upstream toolchain attribution and verified repository links ([ATTRIBUTION.md](file:///home/ikhsan/Documents/Cybermes/ATTRIBUTION.md)).
   - Cleaned redundant comment slop across Go server implementations.
