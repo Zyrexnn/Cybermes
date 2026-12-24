@@ -102,7 +102,7 @@ Running `smart_pipe`, `search_knowledge`, `secret_scan`, or `aggregate_reports` 
 ## 6. Windows Defender / Antivirus Automatically Deletes Payload Files
 
 ### Symptoms:
-Running `git status` shows deleted files in `knowledge/PayloadsAllTheThings`, `skills/`, or `tools/sqlmap/sqlmap.py`, or skills fail to execute with file-not-found errors.
+Running `git status` shows deleted files in `knowledge/PayloadsAllTheThings` or `skills/`, or skills fail to execute with file-not-found errors.
 
 ### Resolutions:
 1. **Add Cybermes Workspace Directory to Windows Defender Exclusions**:
