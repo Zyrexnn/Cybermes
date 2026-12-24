@@ -10,9 +10,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -46,6 +48,7 @@ type ProbeResult struct {
 	Technologies   []string          `json:"technologies"`
 	TLSInfo        *TLSInfo          `json:"tls_info,omitempty"`
 	Headers        map[string]string `json:"headers,omitempty"`
+	RawPath        string            `json:"raw_path,omitempty"`
 	EngineUsed     string            `json:"engine_used"`
 }
 
@@ -59,6 +62,8 @@ type ProbeOptions struct {
 	PreferHttpx     bool
 	Headers         map[string]string
 	Cookies         string
+	SaveRaw         bool
+	RawDir          string
 }
 
 // ExtractTitle finds the <title> tag text inside an HTML body.
@@ -82,7 +87,7 @@ func ProbeTarget(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 		opts.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Cybermes/2.1 (Security Assessment)"
 	}
 
-	if opts.PreferHttpx {
+	if opts.PreferHttpx && !opts.SaveRaw {
 		res, err := ProbeHttpx(ctx, opts)
 		if err == nil && res != nil {
 			return res, nil
@@ -188,6 +193,47 @@ func ProbeNative(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 		}
 	}
 
+	var rawPath string
+	if opts.SaveRaw && opts.RawDir != "" {
+		if err := os.MkdirAll(opts.RawDir, 0755); err == nil {
+			fileName := fmt.Sprintf("probe_%d.txt", time.Now().UnixNano())
+			fullPath := filepath.Join(opts.RawDir, fileName)
+			var rawBuf strings.Builder
+			reqURI := parsedURL.RequestURI()
+			if reqURI == "" {
+				reqURI = "/"
+			}
+			rawBuf.WriteString(fmt.Sprintf("%s %s HTTP/1.1\nHost: %s\n", req.Method, reqURI, parsedURL.Host))
+			reqHeaderKeys := make([]string, 0, len(req.Header))
+			for k := range req.Header {
+				reqHeaderKeys = append(reqHeaderKeys, k)
+			}
+			sort.Strings(reqHeaderKeys)
+			for _, k := range reqHeaderKeys {
+				valStr := strings.Join(req.Header[k], ", ")
+				if strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "Cookie") {
+					valStr = "[REDACTED]"
+				}
+				rawBuf.WriteString(fmt.Sprintf("%s: %s\n", k, valStr))
+			}
+			rawBuf.WriteString("\n--- RESPONSE ---\n")
+			rawBuf.WriteString(fmt.Sprintf("%s %d %s\n", resp.Proto, resp.StatusCode, http.StatusText(resp.StatusCode)))
+			respHeaderKeys := make([]string, 0, len(resp.Header))
+			for k := range resp.Header {
+				respHeaderKeys = append(respHeaderKeys, k)
+			}
+			sort.Strings(respHeaderKeys)
+			for _, k := range respHeaderKeys {
+				rawBuf.WriteString(fmt.Sprintf("%s: %s\n", k, strings.Join(resp.Header[k], ", ")))
+			}
+			rawBuf.WriteString("\n")
+			rawBuf.Write(bodyBytes)
+			if err := os.WriteFile(fullPath, []byte(rawBuf.String()), 0600); err == nil {
+				rawPath = fullPath
+			}
+		}
+	}
+
 	return &ProbeResult{
 		URL:            rawTarget,
 		Scheme:         parsedURL.Scheme,
@@ -204,6 +250,7 @@ func ProbeNative(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 		Technologies:   techs,
 		TLSInfo:        tlsInfo,
 		Headers:        headerMap,
+		RawPath:        rawPath,
 		EngineUsed:     "native_go",
 	}, nil
 }
