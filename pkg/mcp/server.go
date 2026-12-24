@@ -30,6 +30,7 @@ type Server struct {
 	cfg         Config
 	mcpServer   *mcp_server.MCPServer
 	searcher    *search.Searcher
+	budget      *RequestBudget
 	skillsCache []SkillMetadata
 	skillsMu    sync.RWMutex
 }
@@ -157,6 +158,7 @@ You are operating with Cybermes MCP Server, an autonomous offensive security res
 		cfg:       cfg,
 		mcpServer: mcpSrv,
 		searcher:  searcher,
+		budget:    NewRequestBudget(),
 	}
 
 	s.registerKnowledgeTools()
@@ -170,6 +172,7 @@ You are operating with Cybermes MCP Server, an autonomous offensive security res
 	s.registerNmapTools()
 	s.registerSystemTools()
 	s.registerArtifactTools()
+	s.registerHTTPTools()
 	s.registerResources()
 	s.registerPrompts()
 
