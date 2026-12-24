@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"cybermes/pkg/nmap"
-	"cybermes/pkg/scope"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -33,7 +32,7 @@ func (s *Server) registerNmapTools() {
 		),
 		mcp.WithNumber(
 			"rate_limit",
-			mcp.Description("Max concurrent probes / nmap --max-rate (default: 25, max: 100)."),
+			mcp.Description("Max concurrent probes / nmap --max-rate (default: 25, max: 25)."),
 			mcp.DefaultNumber(25),
 		),
 		mcp.WithNumber(
@@ -76,10 +75,7 @@ func (s *Server) handleNmapScan(ctx context.Context, request mcp.CallToolRequest
 	}
 
 	ports := strings.TrimSpace(request.GetString("ports", "top-100"))
-	rateLimit := request.GetInt("rate_limit", 25)
-	if rateLimit <= 0 || rateLimit > 100 {
-		rateLimit = 25
-	}
+	rateLimit := normalizeRateLimit(request.GetInt("rate_limit", 25), 25, 25)
 	timeoutSec := request.GetInt("timeout_seconds", 60)
 	if timeoutSec <= 0 {
 		timeoutSec = 60
@@ -88,13 +84,9 @@ func (s *Server) handleNmapScan(ctx context.Context, request mcp.CallToolRequest
 	preferNmap := request.GetBool("prefer_nmap", true)
 	format := request.GetString("format", "markdown")
 
-	// Scope Guard check
-	cfg, _, err := scope.FindScopeConfig(s.cfg.RootDir, targetSlug)
-	if err == nil && cfg != nil {
-		val := scope.ValidateTarget(target, cfg)
-		if !val.Allowed {
-			return mcp.NewToolResultError(fmt.Sprintf("Scope Guard Violation: %s", val.Reason)), nil
-		}
+	// Scope Guard check (unified fail-closed helper)
+	if res := s.enforceScope(target, targetSlug); res != nil {
+		return res, nil
 	}
 
 	reconDir := filepath.Join(s.cfg.RootDir, "recon", targetSlug)

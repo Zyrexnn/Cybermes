@@ -61,7 +61,7 @@ func (s *Server) registerNucleiTools() {
 		),
 		mcp.WithNumber(
 			"rate_limit",
-			mcp.Description("Maximum requests per second (safe default: 10, max: 20)."),
+			mcp.Description("Maximum requests per second (safe default: 10, max: 25)."),
 			mcp.DefaultNumber(10),
 		),
 		mcp.WithNumber(
@@ -122,10 +122,7 @@ func (s *Server) handleNucleiScan(ctx context.Context, request mcp.CallToolReque
 	tags := strings.TrimSpace(request.GetString("tags", "cve,auth-bypass,misconfig"))
 	severity := strings.TrimSpace(request.GetString("severity", "critical,high,medium"))
 	templateID := strings.TrimSpace(request.GetString("template_id", ""))
-	rateLimit := request.GetInt("rate_limit", 10)
-	if rateLimit <= 0 || rateLimit > 20 {
-		rateLimit = 10
-	}
+	rateLimit := normalizeRateLimit(request.GetInt("rate_limit", 10), 10, 25)
 	timeoutSec := request.GetInt("timeout_seconds", 45)
 	if timeoutSec <= 0 {
 		timeoutSec = 45

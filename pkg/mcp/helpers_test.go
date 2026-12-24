@@ -135,3 +135,107 @@ func TestResource_PathTraversalProtection(t *testing.T) {
 		t.Errorf("expected error for path traversal in reports resource, got nil")
 	}
 }
+
+func TestEnforceScope_FailClosedOnMalformedYAML(t *testing.T) {
+	tmpDir := t.TempDir()
+	slug := "bad_yaml_target"
+	targetDir := filepath.Join(tmpDir, "reports", slug)
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, "scope.yaml"), []byte("targets: [broken\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{cfg: Config{RootDir: tmpDir}}
+	res := s.enforceScope("https://example.com", slug)
+	if res == nil || !res.IsError {
+		t.Fatalf("expected enforceScope to fail-closed on malformed scope.yaml, got: %v", res)
+	}
+}
+
+func TestEnforceScope_FailClosedWhenNoScopeConfig(t *testing.T) {
+	tmpDir := t.TempDir()
+	s := &Server{cfg: Config{RootDir: tmpDir}}
+	res := s.enforceScope("https://example.com", "no_scope_slug")
+	if res == nil || !res.IsError {
+		t.Fatalf("expected enforceScope to fail-closed when no scope.yaml exists, got: %v", res)
+	}
+}
+
+func TestIsSafeSubpath_RejectsSymlinkEscape(t *testing.T) {
+	baseDir := t.TempDir()
+	outsideDir := t.TempDir()
+	secretFile := filepath.Join(outsideDir, "outside.txt")
+	if err := os.WriteFile(secretFile, []byte("secret"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	subDir := filepath.Join(baseDir, "recon", "acme")
+	if err := os.MkdirAll(subDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	symFile := filepath.Join(subDir, "leak.txt")
+	if err := os.Symlink(secretFile, symFile); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	if isSafeSubpath(baseDir, symFile) {
+		t.Errorf("expected symlink escaping baseDir to be rejected")
+	}
+
+	// Also test symlinked directory with a non-existent child file (write target)
+	symDir := filepath.Join(subDir, "escape_dir")
+	if err := os.Symlink(outsideDir, symDir); err != nil {
+		t.Skipf("symlink dir not supported: %v", err)
+	}
+	if isSafeSubpath(baseDir, filepath.Join(symDir, "newfile.txt")) {
+		t.Errorf("expected write target through symlinked dir escaping baseDir to be rejected")
+	}
+
+	// Dangling symlink pointing to non-existent file outside baseDir MUST be rejected
+	danglingFile := filepath.Join(subDir, "dangling_secrets.json")
+	if err := os.Symlink(filepath.Join(outsideDir, "future_leaked.json"), danglingFile); err != nil {
+		t.Skipf("dangling symlink not supported: %v", err)
+	}
+	if isSafeSubpath(baseDir, danglingFile) {
+		t.Errorf("expected dangling symlink file escaping baseDir to be rejected")
+	}
+
+	// Dangling symlink directory with child path MUST be rejected
+	danglingDir := filepath.Join(subDir, "dangling_dir")
+	if err := os.Symlink(filepath.Join(outsideDir, "future_dir"), danglingDir); err != nil {
+		t.Skipf("dangling dir symlink not supported: %v", err)
+	}
+	if isSafeSubpath(baseDir, filepath.Join(danglingDir, "payload.txt")) {
+		t.Errorf("expected write target inside dangling symlink dir to be rejected")
+	}
+}
+
+func TestIsSafeSubpath_AllowsNewFileInsideBase(t *testing.T) {
+	baseDir := t.TempDir()
+	newPath := filepath.Join(baseDir, "recon", "acme", "out.txt")
+	if !isSafeSubpath(baseDir, newPath) {
+		t.Errorf("expected non-existent child path inside baseDir to be allowed")
+	}
+	escapePath := filepath.Join(baseDir, "recon", "acme", "..", "..", "..", "escape.txt")
+	if isSafeSubpath(baseDir, escapePath) {
+		t.Errorf("expected traversal path outside baseDir to be rejected")
+	}
+}
+
+func TestNormalizeRateLimit(t *testing.T) {
+	if got := normalizeRateLimit(0, 10, 25); got != 10 {
+		t.Errorf("expected default 10 for 0, got %d", got)
+	}
+	if got := normalizeRateLimit(-5, 10, 25); got != 10 {
+		t.Errorf("expected default 10 for negative, got %d", got)
+	}
+	if got := normalizeRateLimit(15, 10, 25); got != 15 {
+		t.Errorf("expected 15, got %d", got)
+	}
+	if got := normalizeRateLimit(200, 10, 25); got != 25 {
+		t.Errorf("expected clamp to max 25, got %d", got)
+	}
+}
+

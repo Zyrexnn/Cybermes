@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -24,13 +25,27 @@ func (s *Server) resolveSlug(explicitSlug, defaultInput string) string {
 
 func (s *Server) enforceScope(target, targetSlug string) *mcp.CallToolResult {
 	cfg, _, err := scope.FindScopeConfig(s.cfg.RootDir, targetSlug)
-	if err == nil && cfg != nil {
-		val := scope.ValidateTarget(target, cfg)
-		if !val.Allowed {
-			return mcp.NewToolResultError(fmt.Sprintf("Scope Guard Violation: %s", val.Reason))
-		}
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Scope Guard Error: failed to load scope config: %v", err))
+	}
+	if cfg == nil {
+		return mcp.NewToolResultError("Scope Guard Error: no scope config loaded")
+	}
+	val := scope.ValidateTarget(target, cfg)
+	if !val.Allowed {
+		return mcp.NewToolResultError(fmt.Sprintf("Scope Guard Violation: %s", val.Reason))
 	}
 	return nil
+}
+
+func normalizeRateLimit(requested, defaultVal, maxVal int) int {
+	if requested <= 0 {
+		return defaultVal
+	}
+	if maxVal > 0 && requested > maxVal {
+		return maxVal
+	}
+	return requested
 }
 
 func parseCustomHeaders(raw string) map[string]string {
@@ -77,6 +92,46 @@ func getSeverityBadge(sev string) string {
 	}
 }
 
+func resolvePathWithMissingTail(absPath string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(absPath)
+	if err == nil {
+		return resolved, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", err
+	}
+
+	var tail []string
+	cur := absPath
+	for {
+		// Reject dangling symlinks: EvalSymlinks returns ENOENT when a symlink's
+		// target does not exist, so check Lstat before treating cur as missing.
+		if lfi, lErr := os.Lstat(cur); lErr == nil {
+			if lfi.Mode()&os.ModeSymlink != 0 {
+				return "", fmt.Errorf("dangling symlink rejected: %s", cur)
+			}
+		} else if !os.IsNotExist(lErr) {
+			return "", lErr
+		}
+
+		parent := filepath.Dir(cur)
+		base := filepath.Base(cur)
+		if parent == cur {
+			return "", err
+		}
+		tail = append([]string{base}, tail...)
+		cur = parent
+		resolvedParent, pErr := filepath.EvalSymlinks(cur)
+		if pErr == nil {
+			parts := append([]string{resolvedParent}, tail...)
+			return filepath.Join(parts...), nil
+		}
+		if !os.IsNotExist(pErr) {
+			return "", pErr
+		}
+	}
+}
+
 func isSafeSubpath(baseDir, targetPath string) bool {
 	absBase, err := filepath.Abs(baseDir)
 	if err != nil {
@@ -86,9 +141,22 @@ func isSafeSubpath(baseDir, targetPath string) bool {
 	if err != nil {
 		return false
 	}
-	rel, err := filepath.Rel(absBase, absTarget)
+
+	resolvedBase, err := resolvePathWithMissingTail(absBase)
 	if err != nil {
 		return false
 	}
-	return !strings.HasPrefix(rel, "..") && rel != "."
+	resolvedTarget, err := resolvePathWithMissingTail(absTarget)
+	if err != nil {
+		return false
+	}
+
+	rel, err := filepath.Rel(resolvedBase, resolvedTarget)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
 }
