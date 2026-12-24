@@ -169,6 +169,7 @@ You are operating with Cybermes MCP Server, an autonomous offensive security res
 	s.registerNucleiTools()
 	s.registerNmapTools()
 	s.registerSystemTools()
+	s.registerArtifactTools()
 	s.registerResources()
 	s.registerPrompts()
 
