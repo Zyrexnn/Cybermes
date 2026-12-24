@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -60,6 +62,11 @@ func (s *Server) registerFuzzTools() {
 			"prefer_ffuf",
 			mcp.Description("Attempt to use external ffuf binary before falling back to native Go concurrent fuzzer (default: true)."),
 		),
+		mcp.WithNumber(
+			"max_results",
+			mcp.Description("Maximum number of matches to show in response summary (default: 30). Full raw matches are always saved to recon/<slug>/fuzz.txt."),
+			mcp.DefaultNumber(30),
+		),
 		mcp.WithString(
 			"format",
 			mcp.Description("Output format: 'markdown' (default summary table) or 'json'."),
@@ -83,9 +90,13 @@ func (s *Server) handleFuzzEndpoints(ctx context.Context, request mcp.CallToolRe
 	statusCodesRaw := strings.TrimSpace(request.GetString("status_codes", "200,204,301,302,307,401,403,405"))
 	headersRaw := request.GetString("headers", "")
 	cookies := strings.TrimSpace(request.GetString("cookies", ""))
-	rateLimit := request.GetInt("rate_limit", 10)
+	rateLimit := normalizeRateLimit(request.GetInt("rate_limit", 10), 10, 25)
 	timeoutSec := request.GetInt("timeout_seconds", 30)
 	preferFfuf := request.GetBool("prefer_ffuf", true)
+	displayLimit := request.GetInt("max_results", 30)
+	if displayLimit <= 0 {
+		displayLimit = 30
+	}
 	format := request.GetString("format", "markdown")
 
 	if res := s.enforceScope(targetURL, targetSlug); res != nil {
@@ -122,13 +133,39 @@ func (s *Server) handleFuzzEndpoints(ctx context.Context, request mcp.CallToolRe
 		Cookies:      cookies,
 		ToolsDir:     s.cfg.ToolsDir,
 		PreferFfuf:   preferFfuf,
-		MaxResults:   30,
+		MaxResults:   0, // Unlimited in library; save full raw to recon/<slug>/fuzz.txt
 	}
 
 	res, err := fuzz.FuzzEndpoints(ctx, opts)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("Endpoint fuzzing failed: %v", err)), nil
 	}
+
+	// Persist full raw matches to recon/<targetSlug>/fuzz.txt
+	reconBase := filepath.Join(s.cfg.RootDir, "recon")
+	rawRelPath := filepath.ToSlash(filepath.Join("recon", targetSlug, "fuzz.txt"))
+	rawAbsPath := filepath.Join(s.cfg.RootDir, filepath.FromSlash(rawRelPath))
+	if isSafeSubpath(reconBase, rawAbsPath) {
+		if err := os.MkdirAll(filepath.Dir(rawAbsPath), 0755); err == nil {
+			var rawBuf strings.Builder
+			for _, m := range res.Matches {
+				line := fmt.Sprintf("%d %dB %dms /%s", m.StatusCode, m.ContentLength, m.ResponseTimeMs, strings.TrimPrefix(m.Path, "/"))
+				if m.RedirectURL != "" {
+					line += fmt.Sprintf(" -> %s", m.RedirectURL)
+				}
+				rawBuf.WriteString(line + "\n")
+			}
+			if err := os.WriteFile(rawAbsPath, []byte(rawBuf.String()), 0644); err == nil {
+				res.SavedPath = rawRelPath
+			}
+		}
+	}
+
+	// Slice only the display view; TotalMatched retains full count
+	if len(res.Matches) > displayLimit {
+		res.Matches = res.Matches[:displayLimit]
+	}
+	res.Shown = len(res.Matches)
 
 	if strings.ToLower(format) == "json" {
 		data, err := json.MarshalIndent(res, "", "  ")
@@ -141,7 +178,10 @@ func (s *Server) handleFuzzEndpoints(ctx context.Context, request mcp.CallToolRe
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("# ⚡ Endpoint Fuzzing Results: `%s`\n\n", res.TargetURL))
 	sb.WriteString(fmt.Sprintf("- **Total Endpoints Probed**: `%d`\n", res.TotalProbed))
-	sb.WriteString(fmt.Sprintf("- **Matched Endpoints**: `%d`\n", res.TotalMatched))
+	sb.WriteString(fmt.Sprintf("- **Matched Endpoints**: `%d` (Showing top `%d`)\n", res.TotalMatched, res.Shown))
+	if res.SavedPath != "" {
+		sb.WriteString(fmt.Sprintf("- **Full Raw Artifact**: `%s` (use `cybermes_read_artifact` to inspect remaining entries)\n", res.SavedPath))
+	}
 	sb.WriteString(fmt.Sprintf("- **Engine Used**: `%s` (Completed in %d ms)\n\n", res.EngineUsed, res.DurationMs))
 
 	if len(res.Matches) == 0 {

@@ -49,6 +49,8 @@ type FuzzResult struct {
 	TargetURL    string      `json:"target_url"`
 	TotalProbed  int         `json:"total_probed"`
 	TotalMatched int         `json:"total_matched"`
+	Shown        int         `json:"shown,omitempty"`
+	SavedPath    string      `json:"saved_path,omitempty"`
 	Matches      []FuzzMatch `json:"matches"`
 	EngineUsed   string      `json:"engine_used"`
 	DurationMs   int64       `json:"duration_ms"`
@@ -145,9 +147,7 @@ func FuzzEndpoints(ctx context.Context, opts FuzzOptions) (*FuzzResult, error) {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 30 * time.Second
 	}
-	if opts.MaxResults <= 0 {
-		opts.MaxResults = 30
-	}
+	// MaxResults <= 0 means unlimited (return all matches without slicing).
 
 	if len(opts.StatusCodes) == 0 {
 		opts.StatusCodes = []int{200, 204, 301, 302, 307, 401, 403, 405}
@@ -188,7 +188,8 @@ func FuzzEndpoints(ctx context.Context, opts FuzzOptions) (*FuzzResult, error) {
 		return matches[i].StatusCode < matches[j].StatusCode
 	})
 
-	if len(matches) > opts.MaxResults {
+	totalMatched := len(matches)
+	if opts.MaxResults > 0 && len(matches) > opts.MaxResults {
 		matches = matches[:opts.MaxResults]
 	}
 
@@ -197,7 +198,8 @@ func FuzzEndpoints(ctx context.Context, opts FuzzOptions) (*FuzzResult, error) {
 	return &FuzzResult{
 		TargetURL:    opts.TargetURL,
 		TotalProbed:  totalProbed,
-		TotalMatched: len(matches),
+		TotalMatched: totalMatched,
+		Shown:        len(matches),
 		Matches:      matches,
 		EngineUsed:   engineUsed,
 		DurationMs:   duration.Milliseconds(),
