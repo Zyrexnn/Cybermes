@@ -13,6 +13,7 @@ auth.json
 .hermes/.env
 .hermes/sessions/
 .hermes/history/
+.cybermes/
 *.pem
 *.key
 *.p12
