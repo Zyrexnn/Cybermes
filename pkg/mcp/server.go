@@ -1,7 +1,9 @@
 package mcp
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,6 +39,20 @@ type Server struct {
 	skillsCache   []SkillMetadata
 	skillsCacheFP search.DirFingerprint
 	skillsMu      sync.RWMutex
+	// takeoverResolver resolves CNAME for takeover scanning; nil means net.DefaultResolver.
+	takeoverResolver interface {
+		LookupCNAME(ctx context.Context, host string) (string, error)
+		LookupIP(ctx context.Context, network, host string) ([]net.IP, error)
+	}
+	// subdomainResolver answers DNS for subdomain enrichment; nil means net.DefaultResolver.
+	subdomainResolver interface {
+		LookupCNAME(ctx context.Context, host string) (string, error)
+		LookupIP(ctx context.Context, network, host string) ([]net.IP, error)
+	}
+	// mailsecResolver answers TXT lookups for email-security assessment; nil means net.DefaultResolver.
+	mailsecResolver interface {
+		LookupTXT(ctx context.Context, name string) ([]string, error)
+	}
 }
 
 func findRootUpwards(startDir string) string {
@@ -182,6 +198,15 @@ You are operating with Cybermes MCP Server, an autonomous offensive security res
 	s.registerPoCTools()
 	s.registerAPITools()
 	s.registerExtraTools()
+	s.registerParamTools()
+	s.registerTakeoverTools()
+	s.registerJsMineTools()
+	s.registerInjectionTools()
+	s.registerCorsTools()
+	s.registerRedirectTools()
+	s.registerGraphQLTools()
+	s.registerCookieTools()
+	s.registerMailsecTools()
 	s.registerResources()
 	s.registerPrompts()
 
