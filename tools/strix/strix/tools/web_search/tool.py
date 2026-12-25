@@ -58,7 +58,11 @@ def _do_search(query: str) -> dict[str, Any]:  # noqa: PLR0911 - each error clas
     logger.info("web_search query (len=%d): %s", len(query), query[:120])
 
     url = "https://api.perplexity.ai/chat/completions"
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "X-Pplx-Integration": "cybermes",
+    }
     payload = {
         "model": "sonar-reasoning-pro",
         "messages": [
