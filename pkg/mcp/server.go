@@ -27,12 +27,13 @@ type Config struct {
 
 // Server wraps the mark3labs MCPServer and manages Cybermes security modules.
 type Server struct {
-	cfg         Config
-	mcpServer   *mcp_server.MCPServer
-	searcher    *search.Searcher
-	budget      *RequestBudget
-	skillsCache []SkillMetadata
-	skillsMu    sync.RWMutex
+	cfg           Config
+	mcpServer     *mcp_server.MCPServer
+	searcher      *search.Searcher
+	budget        *RequestBudget
+	skillsCache   []SkillMetadata
+	skillsCacheFP search.DirFingerprint
+	skillsMu      sync.RWMutex
 }
 
 func findRootUpwards(startDir string) string {
@@ -173,6 +174,8 @@ You are operating with Cybermes MCP Server, an autonomous offensive security res
 	s.registerSystemTools()
 	s.registerArtifactTools()
 	s.registerHTTPTools()
+	s.registerVerifyTools()
+	s.registerPoCTools()
 	s.registerResources()
 	s.registerPrompts()
 
