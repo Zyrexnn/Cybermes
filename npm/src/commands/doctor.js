@@ -126,7 +126,7 @@ async function runDoctor() {
   if (activeBinPath && fs.existsSync(activeBinPath)) {
     const handshake = await testJsonRpcHandshake(activeBinPath);
     if (handshake.ok) {
-      console.log(`    • Handshake Test       : ${ANSI.green}✔ SUCCESS — Connected (14+ Tools Registered)${ANSI.reset}`);
+      console.log(`    • Handshake Test       : ${ANSI.green}✔ SUCCESS — Connected (${handshake.toolsCount} Tools Registered)${ANSI.reset}`);
     } else {
       console.log(`    • Handshake Test       : ${ANSI.yellow}⚠ Standalone binary ready, handshake notice: ${handshake.error}${ANSI.reset}`);
     }

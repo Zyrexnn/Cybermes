@@ -137,6 +137,7 @@ async function main() {
       force,
       useLocal,
       useGlobal,
+      useNpx,
       localBinPath: localBin,
       clients: targetClients.join(','),
     });
