@@ -432,18 +432,19 @@ func runFfuf(ctx context.Context, ffufPath, targetURL, wordlistFile string, opts
 	}
 
 	var parsed ffufJSON
-	if err := json.Unmarshal(stdout.Bytes(), &parsed); err != nil {
-		// Try parsing newline delimited JSON
-		scanner := bufio.NewScanner(&stdout)
+	if err := json.Unmarshal(stdout.Bytes(), &parsed); err != nil || len(parsed.Results) == 0 {
+		// ffuf -json outputs newline-delimited JSON records; a single NDJSON
+		// record also unmarshals into ffufJSON with empty Results, so handle both here.
+		scanner := bufio.NewScanner(bytes.NewReader(stdout.Bytes()))
 		var matches []FuzzMatch
 		for scanner.Scan() {
 			line := scanner.Bytes()
 			var single struct {
-				URL      string `json:"url"`
+				URL      string            `json:"url"`
 				Input    map[string]string `json:"input"`
-				Status   int    `json:"status"`
-				Length   int64  `json:"length"`
-				Redirect string `json:"redirectlocation"`
+				Status   int               `json:"status"`
+				Length   int64             `json:"length"`
+				Redirect string            `json:"redirectlocation"`
 			}
 			if err := json.Unmarshal(line, &single); err == nil && single.Status > 0 {
 				path := single.Input["FUZZ"]
@@ -710,53 +711,29 @@ func runNativeFuzzer(ctx context.Context, baseURL *url.URL, words []string, opts
 		}
 	}
 
-	// Optional query parameter discovery (ParamWordlist)
+	// Optional query parameter discovery (ParamWordlist) — single shared engine
 	if strings.TrimSpace(opts.ParamWordlist) != "" {
 		_, paramWords, pErr := ResolveWordlist(opts.ParamWordlist, opts.ToolsDir, opts.RootDir)
 		if pErr == nil && len(paramWords) > 0 {
-			baseStatus, baseLen, baseHash, _, _, baseOK := doProbe(baseURL.String())
-			_, _, baseHash2, _, _, baseOK2 := doProbe(baseURL.String())
-			baseStatic := baseOK2 && baseHash == baseHash2
-			if baseOK {
-				sep := "?"
-				if strings.Contains(baseURL.String(), "?") {
-					sep = "&"
-				}
-				for _, param := range paramWords {
-					if ctx.Err() != nil {
-						break
-					}
-					param = strings.TrimSpace(param)
-					if param == "" {
-						continue
-					}
-					select {
-					case <-ctx.Done():
-						break
-					case <-throttle.C:
-					}
-					paramPath := sep + url.QueryEscape(param) + "=cybermes_probe_1"
-					probeURL := baseURL.String() + paramPath
-					st, cLen, bHash, redir, durMs, ok := doProbe(probeURL)
-					totalProbed++
-					if !ok {
-						continue
-					}
-					lenDiff := cLen - baseLen
-					if lenDiff < 0 {
-						lenDiff = -lenDiff
-					}
-					changed := st != baseStatus || (baseStatic && bHash != baseHash) || (!baseStatic && bHash != baseHash && lenDiff > 16)
-					if changed {
-						matches = append(matches, FuzzMatch{
-							URL:            probeURL,
-							Path:           paramPath,
-							StatusCode:     st,
-							ContentLength:  cLen,
-							ResponseTimeMs: durMs,
-							RedirectURL:    redir,
-						})
-					}
+			paramRes, dErr := DiscoverParams(ctx, DiscoverParamsOptions{
+				BaseURL:      baseURL,
+				ParamWords:   paramWords,
+				RateLimit:    opts.RateLimit,
+				Timeout:      opts.Timeout,
+				Probe:        NewProbeFunc(ctx, opts),
+				URLValidator: opts.URLValidator,
+			})
+			if dErr == nil && paramRes != nil {
+				totalProbed += paramRes.TotalProbed + 2
+				for _, f := range paramRes.Found {
+					matches = append(matches, FuzzMatch{
+						URL:            f.URL,
+						Path:           f.URL[len(baseURL.String()):],
+						StatusCode:     f.StatusCode,
+						ContentLength:  f.ContentLength,
+						ResponseTimeMs: f.ResponseTimeMs,
+						RedirectURL:    f.RedirectURL,
+					})
 				}
 			}
 		}
