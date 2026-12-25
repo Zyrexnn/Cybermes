@@ -42,3 +42,19 @@ func TestScanReader(t *testing.T) {
 		t.Errorf("expected JWT finding, got 0")
 	}
 }
+
+func TestScanLine_AWSAccessKeyFullMatch(t *testing.T) {
+	for _, prefix := range []string{"AKIA", "ASIA"} {
+		fullKey := prefix + "IOSFODNN7EXAMPLE"
+		findings := ScanLine("aws_key="+fullKey, 1, "config.env")
+		if len(findings) != 1 {
+			t.Fatalf("expected 1 finding for %s, got %d", prefix, len(findings))
+		}
+		if findings[0].Pattern != "AWS_ACCESS_KEY" {
+			t.Errorf("expected pattern AWS_ACCESS_KEY, got %q", findings[0].Pattern)
+		}
+		if findings[0].Match != fullKey {
+			t.Errorf("expected full 20-char key %q, got %q", fullKey, findings[0].Match)
+		}
+	}
+}

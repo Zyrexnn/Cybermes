@@ -36,8 +36,9 @@ type CrawlOptions struct {
 	OutputDir    string
 	PreferKatana bool
 	UserAgent    string
-	Headers      map[string]string
-	Cookies      string
+	Headers           map[string]string
+	Cookies           string
+	RedirectValidator func(nextURL string) error
 }
 
 // CrawlResult holds the summarized and filtered crawl discovery data.
@@ -89,7 +90,7 @@ func CrawlTarget(ctx context.Context, opts CrawlOptions) (*CrawlResult, error) {
 	var rawEndpoints []string
 	var engineUsed string
 
-	if opts.PreferKatana {
+	if opts.PreferKatana && opts.RedirectValidator == nil {
 		katanaPath := FindKatanaBinary(opts.ToolsDir)
 		if katanaPath != "" {
 			var err error
@@ -240,6 +241,21 @@ func runNativeCrawler(ctx context.Context, opts CrawlOptions) ([]string, error) 
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		},
 		Timeout: 5 * time.Second,
+		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			if opts.RedirectValidator != nil {
+				if err := opts.RedirectValidator(nextReq.URL.String()); err != nil {
+					return err
+				}
+			}
+			if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && strings.EqualFold(nextReq.URL.Scheme, "http") {
+				nextReq.Header.Del("Authorization")
+				nextReq.Header.Del("Cookie")
+			}
+			return nil
+		},
 	}
 
 	visited := make(map[string]bool)
@@ -303,7 +319,9 @@ func runNativeCrawler(ctx context.Context, opts CrawlOptions) ([]string, error) 
 						endpointsMu.Unlock()
 
 						if isSameHost(baseURL, resolved) {
-							nextQueue = append(nextQueue, resolved)
+							if opts.RedirectValidator == nil || opts.RedirectValidator(resolved) == nil {
+								nextQueue = append(nextQueue, resolved)
+							}
 						}
 					}
 				}

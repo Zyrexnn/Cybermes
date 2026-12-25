@@ -459,3 +459,158 @@ func TestValidateFindingFilename(t *testing.T) {
 		}
 	}
 }
+
+func TestPoE_LegacyFindingDefaultsAndFrontmatterParsing(t *testing.T) {
+	tempDir := t.TempDir()
+	findingsDir := filepath.Join(tempDir, "findings")
+	if err := os.MkdirAll(findingsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Legacy finding without PoE frontmatter must parse cleanly with PoELevel=0, unverified
+	legacyPath := filepath.Join(findingsDir, "high_legacy_sqli.md")
+	legacyContent := `# Legacy SQL Injection
+
+- **Severity**: HIGH
+- **Endpoint**: ` + "`GET /legacy/search?q=1`" + `
+`
+	if err := os.WriteFile(legacyPath, []byte(legacyContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	legacyMeta, err := ParseFindingFile(legacyPath)
+	if err != nil {
+		t.Fatalf("ParseFindingFile legacy failed: %v", err)
+	}
+	if legacyMeta.PoELevel != 0 || legacyMeta.VerificationStatus != "unverified" {
+		t.Errorf("expected legacy finding PoELevel=0 VerificationStatus=unverified, got %+v", legacyMeta)
+	}
+
+	// Finding with PoE frontmatter must parse all fields
+	poePath := filepath.Join(findingsDir, "critical_verified_idor.md")
+	poeContent := `---
+title: Verified IDOR
+severity: CRITICAL
+poe_level: 4
+verification_status: verified_differential
+artifact_path: recon/acme/http_1.txt
+artifact_sha256: abcdef1234567890
+confidence_rationale: Account B accessed Account A invoice payload
+counterevidence: None observed
+---
+
+# Verified IDOR
+
+- **Severity**: CRITICAL
+- **Endpoint**: ` + "`GET /api/invoices/42`" + `
+`
+	if err := os.WriteFile(poePath, []byte(poeContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	poeMeta, err := ParseFindingFile(poePath)
+	if err != nil {
+		t.Fatalf("ParseFindingFile PoE failed: %v", err)
+	}
+	if poeMeta.PoELevel != 4 || poeMeta.VerificationStatus != "verified_differential" ||
+		poeMeta.ArtifactPath != "recon/acme/http_1.txt" || poeMeta.ArtifactSHA256 != "abcdef1234567890" ||
+		poeMeta.ConfidenceRationale == "" || poeMeta.Counterevidence == "" {
+		t.Errorf("PoE frontmatter fields not parsed properly: %+v", poeMeta)
+	}
+
+	// AggregateTarget must include Proof Strength in SUMMARY.md
+	summary, err := AggregateTarget(tempDir)
+	if err != nil {
+		t.Fatalf("AggregateTarget failed: %v", err)
+	}
+	if summary.TotalFindings != 2 {
+		t.Fatalf("expected 2 findings, got %d", summary.TotalFindings)
+	}
+	summaryBytes, err := os.ReadFile(filepath.Join(tempDir, "SUMMARY.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(summaryBytes), "Proof Strength") || !strings.Contains(string(summaryBytes), "PoE 4/4") {
+		t.Errorf("SUMMARY.md missing Proof Strength column or PoE 4/4 badge:\n%s", string(summaryBytes))
+	}
+}
+
+func TestFindingFingerprint_DedupAndIndex(t *testing.T) {
+	// 1. Same method + normalized endpoint + sorted query param names (values differ) -> SAME fingerprint
+	fp1 := FindingFingerprint("POST", "/api/items?b=2&a=1")
+	fp2 := FindingFingerprint("post", "https://example.com/api/items/?a=99&b=5")
+	if fp1 != fp2 {
+		t.Errorf("expected identical fingerprints regardless of param order/values/host, got %s vs %s", fp1, fp2)
+	}
+
+	// 2. Method differs -> DIFFERENT fingerprint
+	fpGet := FindingFingerprint("GET", "/api/items?id=1")
+	fpPost := FindingFingerprint("POST", "/api/items?id=1")
+	if fpGet == fpPost {
+		t.Errorf("expected different fingerprints for GET vs POST")
+	}
+
+	// 3. Query param names differ -> DIFFERENT fingerprint
+	fpSort := FindingFingerprint("GET", "/api/items?sort=asc")
+	if fpGet == fpSort {
+		t.Errorf("expected different fingerprints for ?id=1 vs ?sort=asc")
+	}
+
+	// 4. .finding_index.json persistence & O(1) lookup without re-parsing
+	findingsDir := filepath.Join(t.TempDir(), "findings")
+	if err := os.MkdirAll(findingsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	findingFile := filepath.Join(findingsDir, "high_item_idor.md")
+	content := "---\ntitle: Original Title\nseverity: HIGH\nmethod: POST\n---\n\n# Original Title\n\n- **Endpoint**: `POST /api/items?b=2&a=1`\n"
+	if err := os.WriteFile(findingFile, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// First lookup detects duplicate even though title would be different, and populates .finding_index.json
+	dup, err := FindDuplicateByFingerprint(findingsDir, "POST", "/api/items?a=99&b=5")
+	if err != nil {
+		t.Fatalf("FindDuplicateByFingerprint failed: %v", err)
+	}
+	if dup != findingFile {
+		t.Errorf("expected duplicate %q, got %q", findingFile, dup)
+	}
+
+	idx, err := LoadFindingIndex(findingsDir)
+	if err != nil {
+		t.Fatalf("LoadFindingIndex failed: %v", err)
+	}
+	if idx[fp1] != "high_item_idor.md" {
+		t.Errorf("expected index to map %s -> high_item_idor.md, got %+v", fp1, idx)
+	}
+
+	// Overwrite finding content with unparseable junk (file still exists) -> index hit still resolves immediately
+	if err := os.WriteFile(findingFile, []byte("indexed-stub"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dupFromIndex, err := FindDuplicateByFingerprint(findingsDir, "POST", "/api/items?a=7&b=8")
+	if err != nil || dupFromIndex != findingFile {
+		t.Errorf("expected O(1) index hit to return %q, got %q (err=%v)", findingFile, dupFromIndex, err)
+	}
+
+	// 5. Scheme-less host:port/path?id=1 must normalize identically to https://host:port/path?id=99
+	fpHostPort := FindingFingerprint("GET", "example.com:8080/api/items?id=1")
+	fpHTTPS := FindingFingerprint("GET", "https://example.com:8080/api/items?id=99")
+	if fpHostPort != fpHTTPS {
+		t.Errorf("expected scheme-less host:port fingerprint to match https URL, got %s vs %s", fpHostPort, fpHTTPS)
+	}
+
+	// 6. Removing the finding file must prune stale entry from .finding_index.json on disk
+	if err := os.Remove(findingFile); err != nil {
+		t.Fatal(err)
+	}
+	dupAfterDel, err := FindDuplicateByFingerprint(findingsDir, "POST", "/api/items?a=7&b=8")
+	if err != nil || dupAfterDel != "" {
+		t.Fatalf("expected no duplicate after file deletion, got %q err=%v", dupAfterDel, err)
+	}
+	idxAfterDel, err := LoadFindingIndex(findingsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, stillPresent := idxAfterDel[fp1]; stillPresent {
+		t.Errorf("expected stale fingerprint %s to be pruned from .finding_index.json on disk", fp1)
+	}
+}

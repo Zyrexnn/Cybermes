@@ -36,6 +36,10 @@ func (s *Server) registerNucleiTools() {
 	nucleiTool := mcp.NewTool(
 		"cybermes_nuclei_scan",
 		mcp.WithDescription("Run targeted, non-destructive vulnerability template scans using Nuclei (CVE verification, misconfigurations, exposed panels, auth-bypasses). Includes on-demand dependency detection and rate limiting."),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithString(
 			"target_url",
 			mcp.Required(),
@@ -61,7 +65,7 @@ func (s *Server) registerNucleiTools() {
 		),
 		mcp.WithNumber(
 			"rate_limit",
-			mcp.Description("Maximum requests per second (safe default: 10, max: 20)."),
+			mcp.Description("Maximum requests per second (safe default: 10, max: 25)."),
 			mcp.DefaultNumber(10),
 		),
 		mcp.WithNumber(
@@ -122,19 +126,22 @@ func (s *Server) handleNucleiScan(ctx context.Context, request mcp.CallToolReque
 	tags := strings.TrimSpace(request.GetString("tags", "cve,auth-bypass,misconfig"))
 	severity := strings.TrimSpace(request.GetString("severity", "critical,high,medium"))
 	templateID := strings.TrimSpace(request.GetString("template_id", ""))
-	rateLimit := request.GetInt("rate_limit", 10)
-	if rateLimit <= 0 || rateLimit > 20 {
-		rateLimit = 10
-	}
+	requestedRate := request.GetInt("rate_limit", 0)
 	timeoutSec := request.GetInt("timeout_seconds", 45)
 	if timeoutSec <= 0 {
 		timeoutSec = 45
 	}
 	format := request.GetString("format", "markdown")
 
-	if res := s.enforceScope(targetURL, targetSlug); res != nil {
-		return res, nil
+	cfg, scopeErr := s.loadAndEnforceScope(targetURL, targetSlug)
+	if scopeErr != nil {
+		return scopeErr, nil
 	}
+	defRate, maxRate := cfg.EffectiveRateLimits()
+	if maxRate == 0 {
+		return mcp.NewToolResultError("Scope Guard Violation: noise_profile is set to 'off'; active Nuclei scanning is disabled"), nil
+	}
+	rateLimit := normalizeRateLimit(requestedRate, defRate, maxRate)
 
 	nucleiBin := findNucleiBinary(s.cfg.ToolsDir)
 	if nucleiBin == "" {

@@ -16,6 +16,10 @@ func (s *Server) registerSecretsTools() {
 	tool := mcp.NewTool(
 		"cybermes_scan_secrets",
 		mcp.WithDescription("Scan raw text, code snippets, HTTP responses, or local files/directories for credentials and API keys using Cybermes' 48-pattern high-precision secret detector (AWS, GCP, GitHub, Slack, Stripe, Private Keys, JWTs, etc.)."),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithString(
 			"content",
 			mcp.Description("Raw text, source code, HTTP payload, or config file content to scan for leaks directly in memory."),
@@ -23,6 +27,10 @@ func (s *Server) registerSecretsTools() {
 		mcp.WithString(
 			"path",
 			mcp.Description("Path to a local file or directory to scan recursively. Can be relative to workspace or absolute."),
+		),
+		mcp.WithString(
+			"target_slug",
+			mcp.Description("Optional target slug to save unmasked raw findings locally to recon/<target_slug>/secrets.json (0600) while keeping MCP output masked by default."),
 		),
 		mcp.WithString(
 			"min_severity",
@@ -49,6 +57,7 @@ func (s *Server) registerSecretsTools() {
 func (s *Server) handleScanSecrets(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	content := request.GetString("content", "")
 	targetPath := request.GetString("path", "")
+	rawSlug := strings.TrimSpace(request.GetString("target_slug", ""))
 	minSev := strings.ToLower(request.GetString("min_severity", "low"))
 	mask := request.GetBool("mask_secrets", true)
 	format := request.GetString("format", "markdown")
@@ -85,33 +94,68 @@ func (s *Server) handleScanSecrets(ctx context.Context, request mcp.CallToolRequ
 
 	filtered := filterFindingsBySeverity(findings, minSev)
 
-	if mask {
-		for i := range filtered {
-			filtered[i].Match = maskSecret(filtered[i].Match)
+	if len(filtered) == 0 {
+		return mcp.NewToolResultText("✅ No secrets or credential leaks detected matching criteria."), nil
+	}
+
+	// Save unmasked raw findings locally (0600) when target_slug is provided
+	savedPath := ""
+	if rawSlug != "" {
+		slug := sanitizeSlug(rawSlug)
+		if slug != "" {
+			rawRel := filepath.ToSlash(filepath.Join("recon", slug, "secrets.json"))
+			rawAbs := filepath.Join(s.cfg.RootDir, filepath.FromSlash(rawRel))
+			if isSafeSubpath(filepath.Join(s.cfg.RootDir, "recon"), rawAbs) {
+				if err := os.MkdirAll(filepath.Dir(rawAbs), 0755); err == nil {
+					rawPayload := map[string]any{
+						"total_detected": len(findings),
+						"reported_count": len(filtered),
+						"min_severity":   minSev,
+						"findings":       filtered,
+					}
+					if rawJSON, err := json.MarshalIndent(rawPayload, "", "  "); err == nil {
+						if err := os.WriteFile(rawAbs, rawJSON, 0600); err == nil {
+							_ = os.Chmod(rawAbs, 0600)
+							savedPath = rawRel
+						}
+					}
+				}
+			}
 		}
 	}
 
-	if len(filtered) == 0 {
-		return mcp.NewToolResultText("✅ No secrets or credential leaks detected matching criteria."), nil
+	// Mask findings for MCP response when mask_secrets is true (default)
+	responseFindings := make([]secrets.Finding, len(filtered))
+	copy(responseFindings, filtered)
+	if mask {
+		for i := range responseFindings {
+			responseFindings[i].Match = maskSecret(responseFindings[i].Match)
+		}
 	}
 
 	if format == "json" {
 		out := map[string]any{
 			"total_detected": len(findings),
-			"reported_count": len(filtered),
+			"reported_count": len(responseFindings),
 			"min_severity":   minSev,
-			"findings":       filtered,
+			"findings":       responseFindings,
+		}
+		if savedPath != "" {
+			out["saved_path"] = savedPath
 		}
 		data, _ := json.MarshalIndent(out, "", "  ")
 		return mcp.NewToolResultText(string(data)), nil
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("### 🚨 Cybermes Secret Scan: Found %d Leaked Credential(s)\n\n", len(filtered)))
+	sb.WriteString(fmt.Sprintf("### 🚨 Cybermes Secret Scan: Found %d Leaked Credential(s)\n\n", len(responseFindings)))
+	if savedPath != "" {
+		sb.WriteString(fmt.Sprintf("- **Local Raw Artifact (0600)**: `%s`\n\n", savedPath))
+	}
 	sb.WriteString("| Severity | Pattern Type | Category | Location | Masked Match |\n")
 	sb.WriteString("| :--- | :--- | :--- | :--- | :--- |\n")
 
-	for _, f := range filtered {
+	for _, f := range responseFindings {
 		sevBadge := getSeverityBadge(f.Severity)
 		loc := f.Source
 		if f.Line > 0 {

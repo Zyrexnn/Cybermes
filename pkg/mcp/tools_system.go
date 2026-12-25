@@ -35,6 +35,10 @@ func (s *Server) registerSystemTools() {
 	checkEnvTool := mcp.NewTool(
 		"cybermes_check_environment",
 		mcp.WithDescription("Inspect the local system environment, package managers, core toolchain readiness, and optional on-demand tools (like Nuclei) without modifying any files."),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithString(
 			"format",
 			mcp.Description("Output format: 'markdown' (default summary table) or 'json'."),
@@ -46,6 +50,10 @@ func (s *Server) registerSystemTools() {
 	recordEvidenceTool := mcp.NewTool(
 		"cybermes_record_evidence",
 		mcp.WithDescription("Append non-vulnerability observations, missing security headers, reconnaissance notes, and negative test evidence directly to reports/<target_slug>/evidence/recon_notes.md according to Cybermes AGENTS.md directives."),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithString(
 			"target_slug",
 			mcp.Required(),

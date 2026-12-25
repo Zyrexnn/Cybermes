@@ -5,15 +5,23 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
 var (
-	frontmatterRe  = regexp.MustCompile(`(?s)^---\s*\n(.*?)\n---`)
-	fmTitleRe      = regexp.MustCompile(`(?m)^title:\s*['"]?(.+?)['"]?$`)
-	fmSeverityRe   = regexp.MustCompile(`(?mi)^severity:\s*['"]?([A-Za-z]+)['"]?$`)
-	headingTitleRe = regexp.MustCompile(`(?m)^#\s+(?:(?:Vulnerability Report|Finding|Vuln):\s*)?(?:\[[A-Z]+\]\s*[-:]?\s*)?(?:[0-9]+\.\s*)?(.+)$`)
+	frontmatterRe     = regexp.MustCompile(`(?s)^---\s*\n(.*?)\n---`)
+	fmTitleRe         = regexp.MustCompile(`(?m)^title:\s*['"]?(.+?)['"]?$`)
+	fmSeverityRe      = regexp.MustCompile(`(?mi)^severity:\s*['"]?([A-Za-z]+)['"]?$`)
+	fmMethodRe        = regexp.MustCompile(`(?mi)^method:\s*['"]?([A-Za-z]+)['"]?$`)
+	fmPoELevelRe      = regexp.MustCompile(`(?mi)^poe_level:\s*['"]?(\d+)['"]?$`)
+	fmVerifStatusRe   = regexp.MustCompile(`(?mi)^verification_status:\s*['"]?([A-Za-z0-9_\-]+)['"]?$`)
+	fmArtifactPathRe  = regexp.MustCompile(`(?mi)^artifact_path:\s*['"]?(.+?)['"]?$`)
+	fmArtifactSHARe   = regexp.MustCompile(`(?mi)^artifact_sha256:\s*['"]?([A-Fa-f0-9]+)['"]?$`)
+	fmConfRationaleRe = regexp.MustCompile(`(?mi)^confidence_rationale:\s*['"]?(.+?)['"]?$`)
+	fmCounterevRe     = regexp.MustCompile(`(?mi)^counterevidence:\s*['"]?(.+?)['"]?$`)
+	headingTitleRe    = regexp.MustCompile(`(?m)^#\s+(?:(?:Vulnerability Report|Finding|Vuln):\s*)?(?:\[[A-Z]+\]\s*[-:]?\s*)?(?:[0-9]+\.\s*)?(.+)$`)
 
 	tableSevRe = regexp.MustCompile(`(?i)\|\s*\*{0,2}(?:Severity|Severity Rating|Risk Level)\*{0,2}\s*\|\s*[\x60*]?([A-Za-z]+)`)
 	kvSevRe    = regexp.MustCompile(`(?i)(?:Severity|Severity Rating|Risk Level)\*{0,2}\s*[:=]\s*[\x60*]?([A-Za-z]+)`)
@@ -40,14 +48,21 @@ var severityWeights = map[string]int{
 }
 
 type FindingMeta struct {
-	FileName     string `json:"file_name"`
-	RelativePath string `json:"relative_path"`
-	Title        string `json:"title"`
-	Severity     string `json:"severity"`
-	CVSS         string `json:"cvss"`
-	CWE          string `json:"cwe"`
-	Endpoint     string `json:"endpoint"`
-	LastModified string `json:"last_modified"`
+	FileName            string `json:"file_name"`
+	RelativePath        string `json:"relative_path"`
+	Title               string `json:"title"`
+	Severity            string `json:"severity"`
+	Method              string `json:"method,omitempty"`
+	CVSS                string `json:"cvss"`
+	CWE                 string `json:"cwe"`
+	Endpoint            string `json:"endpoint"`
+	PoELevel            int    `json:"poe_level"`
+	VerificationStatus  string `json:"verification_status"`
+	ArtifactPath        string `json:"artifact_path,omitempty"`
+	ArtifactSHA256      string `json:"artifact_sha256,omitempty"`
+	ConfidenceRationale string `json:"confidence_rationale,omitempty"`
+	Counterevidence     string `json:"counterevidence,omitempty"`
+	LastModified        string `json:"last_modified"`
 }
 
 func CleanExtractedValue(val string) string {
@@ -167,6 +182,43 @@ func ParseFindingFile(filePath string) (*FindingMeta, error) {
 		endpoint = "N/A"
 	}
 
+	poeLevel := 0
+	verificationStatus := "unverified"
+	var method, artifactPath, artifactSHA256, confidenceRationale, counterevidence string
+	if len(fmM) > 1 {
+		fmBlock := fmM[1]
+		if m := fmMethodRe.FindStringSubmatch(fmBlock); len(m) > 1 {
+			method = strings.ToUpper(strings.TrimSpace(m[1]))
+		}
+		if m := fmPoELevelRe.FindStringSubmatch(fmBlock); len(m) > 1 {
+			if lvl, err := strconv.Atoi(strings.TrimSpace(m[1])); err == nil && lvl >= 0 && lvl <= 4 {
+				poeLevel = lvl
+			}
+		}
+		if m := fmVerifStatusRe.FindStringSubmatch(fmBlock); len(m) > 1 {
+			verificationStatus = strings.TrimSpace(m[1])
+		}
+		if m := fmArtifactPathRe.FindStringSubmatch(fmBlock); len(m) > 1 {
+			artifactPath = strings.TrimSpace(m[1])
+		}
+		if m := fmArtifactSHARe.FindStringSubmatch(fmBlock); len(m) > 1 {
+			artifactSHA256 = strings.TrimSpace(m[1])
+		}
+		if m := fmConfRationaleRe.FindStringSubmatch(fmBlock); len(m) > 1 {
+			confidenceRationale = strings.TrimSpace(m[1])
+		}
+		if m := fmCounterevRe.FindStringSubmatch(fmBlock); len(m) > 1 {
+			counterevidence = strings.TrimSpace(m[1])
+		}
+	}
+
+	if method == "" && endpoint != "" && endpoint != "N/A" {
+		extractedMethod, _ := ExtractMethodAndEndpoint("", endpoint)
+		if extractedMethod != "" {
+			method = extractedMethod
+		}
+	}
+
 	info, _ := os.Stat(filePath)
 	modTime := time.Now().Format("2006-01-02 15:04:05")
 	if info != nil {
@@ -174,14 +226,21 @@ func ParseFindingFile(filePath string) (*FindingMeta, error) {
 	}
 
 	return &FindingMeta{
-		FileName:     filename,
-		RelativePath: "findings/" + filename,
-		Title:        title,
-		Severity:     severity,
-		CVSS:         cvss,
-		CWE:          cwe,
-		Endpoint:     endpoint,
-		LastModified: modTime,
+		FileName:            filename,
+		RelativePath:        "findings/" + filename,
+		Title:               title,
+		Severity:            severity,
+		Method:              method,
+		CVSS:                cvss,
+		CWE:                 cwe,
+		Endpoint:            endpoint,
+		PoELevel:            poeLevel,
+		VerificationStatus:  verificationStatus,
+		ArtifactPath:        artifactPath,
+		ArtifactSHA256:      artifactSHA256,
+		ConfidenceRationale: confidenceRationale,
+		Counterevidence:     counterevidence,
+		LastModified:        modTime,
 	}, nil
 }
 

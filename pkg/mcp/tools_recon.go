@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,10 @@ func (s *Server) registerReconTools() {
 	validateScopeTool := mcp.NewTool(
 		"cybermes_validate_scope",
 		mcp.WithDescription("Verify whether a target URL, domain, or IP address is permitted within the engagement scope definition (scope.yaml)."),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithString(
 			"target",
 			mcp.Required(),
@@ -43,6 +48,10 @@ func (s *Server) registerReconTools() {
 	httpProbeTool := mcp.NewTool(
 		"cybermes_http_probe",
 		mcp.WithDescription("Inspect an HTTP/HTTPS service, identify status codes, headers, TLS certificates, and fingerprint backend/frontend technologies. Supports custom authentication headers and cookies."),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithString(
 			"target_url",
 			mcp.Required(),
@@ -73,6 +82,11 @@ func (s *Server) registerReconTools() {
 			"prefer_httpx",
 			mcp.Description("Attempt to use external httpx binary if available before falling back to native Go (default: true)."),
 		),
+		mcp.WithBoolean(
+			"save_raw",
+			mcp.Description("Save raw HTTP request and response to recon/<target_slug>/probe_*.txt for non-lossy evidence (default: true)."),
+			mcp.DefaultBool(true),
+		),
 		mcp.WithString(
 			"format",
 			mcp.Description("Output format: 'markdown' (default) or 'json'."),
@@ -84,6 +98,10 @@ func (s *Server) registerReconTools() {
 	reconCrawlTool := mcp.NewTool(
 		"cybermes_recon_crawl",
 		mcp.WithDescription("Crawl and mine web endpoints, API routes, and JavaScript bundles with Smart Pipe token budgeting. Supports authenticated crawling with session cookies/headers."),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithString(
 			"target_url",
 			mcp.Required(),
@@ -131,6 +149,10 @@ func (s *Server) registerReconTools() {
 	subdomainTool := mcp.NewTool(
 		"cybermes_subdomain_discovery",
 		mcp.WithDescription("Discover subdomains passively using subfinder or native Certificate Transparency logs (crt.sh) with deduplication and scope checking."),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithString(
 			"domain",
 			mcp.Required(),
@@ -177,8 +199,15 @@ func (s *Server) handleValidateScope(ctx context.Context, request mcp.CallToolRe
 		_, _ = scope.ScaffoldTargetScope(s.cfg.RootDir, targetSlug, target)
 	}
 
-	cfg, foundPath, _ := scope.FindScopeConfig(s.cfg.RootDir, targetSlug)
+	cfg, foundPath, err := scope.FindScopeConfig(s.cfg.RootDir, targetSlug)
+	if err != nil && !errors.Is(err, scope.ErrScopeNotFound) {
+		s.appendScopeAudit(targetSlug, target, false, "scope_load_error", err.Error())
+		return mcp.NewToolResultError(fmt.Sprintf("Scope Guard Error: failed to load scope config: %v", err)), nil
+	}
 	result := scope.ValidateTarget(target, cfg)
+	if targetSlug != "" {
+		s.appendScopeAudit(targetSlug, target, result.Allowed, result.MatchedBy, result.Reason)
+	}
 
 	if strings.ToLower(format) == "json" {
 		data, err := json.MarshalIndent(result, "", "  ")
@@ -235,10 +264,23 @@ func (s *Server) handleHttpProbe(ctx context.Context, request mcp.CallToolReques
 	followRedirects := request.GetBool("follow_redirects", false)
 	timeoutSec := request.GetInt("timeout_seconds", 10)
 	preferHttpx := request.GetBool("prefer_httpx", true)
+	saveRaw := request.GetBool("save_raw", true)
 	format := request.GetString("format", "markdown")
 
-	if res := s.enforceScope(targetURL, targetSlug); res != nil {
-		return res, nil
+	cfg, scopeErr := s.loadAndEnforceScope(targetURL, targetSlug)
+	if scopeErr != nil {
+		return scopeErr, nil
+	}
+	if _, maxRate := cfg.EffectiveRateLimits(); maxRate == 0 {
+		return mcp.NewToolResultError("Scope Guard Violation: noise_profile is set to 'off'; active HTTP probing is disabled"), nil
+	}
+
+	rawDir := ""
+	if saveRaw && targetSlug != "" {
+		candidateDir := filepath.Join(s.cfg.RootDir, "recon", targetSlug)
+		if isSafeSubpath(filepath.Join(s.cfg.RootDir, "recon"), filepath.Join(candidateDir, "probe.txt")) {
+			rawDir = candidateDir
+		}
 	}
 
 	opts := probe.ProbeOptions{
@@ -249,11 +291,27 @@ func (s *Server) handleHttpProbe(ctx context.Context, request mcp.CallToolReques
 		PreferHttpx:     preferHttpx,
 		Headers:         parseCustomHeaders(headersRaw),
 		Cookies:         cookies,
+		SaveRaw:         saveRaw && rawDir != "",
+		RawDir:          rawDir,
+		RedirectValidator: func(nextURL string) error {
+			hopVal := scope.ValidateTarget(nextURL, cfg)
+			s.appendScopeAudit(targetSlug, nextURL, hopVal.Allowed, hopVal.MatchedBy, "redirect: "+hopVal.Reason)
+			if !hopVal.Allowed {
+				return fmt.Errorf("redirect blocked by Scope Guard: %s", hopVal.Reason)
+			}
+			return nil
+		},
 	}
 
 	result, err := probe.ProbeTarget(ctx, opts)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("HTTP Probe failed: %v", err)), nil
+	}
+
+	if result.RawPath != "" {
+		if rel, err := filepath.Rel(s.cfg.RootDir, result.RawPath); err == nil {
+			result.RawPath = filepath.ToSlash(rel)
+		}
 	}
 
 	if strings.ToLower(format) == "json" {
@@ -279,6 +337,9 @@ func (s *Server) handleHttpProbe(ctx context.Context, request mcp.CallToolReques
 	}
 	sb.WriteString(fmt.Sprintf("| **Response Time** | `%d ms` |\n", result.ResponseTimeMs))
 	sb.WriteString(fmt.Sprintf("| **Engine Used** | `%s` |\n", result.EngineUsed))
+	if result.RawPath != "" {
+		sb.WriteString(fmt.Sprintf("| **Raw Artifact** | `%s` |\n", result.RawPath))
+	}
 
 	if len(result.Technologies) > 0 {
 		sb.WriteString(fmt.Sprintf("| **Detected Tech** | %s |\n", strings.Join(result.Technologies, ", ")))
@@ -315,8 +376,12 @@ func (s *Server) handleReconCrawl(ctx context.Context, request mcp.CallToolReque
 	preferKatana := request.GetBool("prefer_katana", true)
 	format := request.GetString("format", "markdown")
 
-	if res := s.enforceScope(targetURL, targetSlug); res != nil {
-		return res, nil
+	cfg, scopeErr := s.loadAndEnforceScope(targetURL, targetSlug)
+	if scopeErr != nil {
+		return scopeErr, nil
+	}
+	if _, maxRate := cfg.EffectiveRateLimits(); maxRate == 0 {
+		return mcp.NewToolResultError("Scope Guard Violation: noise_profile is set to 'off'; active crawling is disabled"), nil
 	}
 
 	outputDir := filepath.Join(s.cfg.RootDir, "recon", targetSlug)
@@ -331,6 +396,14 @@ func (s *Server) handleReconCrawl(ctx context.Context, request mcp.CallToolReque
 		PreferKatana: preferKatana,
 		Headers:      parseCustomHeaders(headersRaw),
 		Cookies:      cookies,
+		RedirectValidator: func(nextURL string) error {
+			hopVal := scope.ValidateTarget(nextURL, cfg)
+			s.appendScopeAudit(targetSlug, nextURL, hopVal.Allowed, hopVal.MatchedBy, "redirect: "+hopVal.Reason)
+			if !hopVal.Allowed {
+				return fmt.Errorf("redirect blocked by Scope Guard: %s", hopVal.Reason)
+			}
+			return nil
+		},
 	}
 
 	result, err := crawl.CrawlTarget(ctx, opts)

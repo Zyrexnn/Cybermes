@@ -386,3 +386,243 @@ func TestSanitizeSlug(t *testing.T) {
 	}
 }
 
+func TestScopeWildcardPathExclusion(t *testing.T) {
+	yamlContent := `
+in_scope:
+  - "*.example.com"
+out_of_scope:
+  - "*/logout"
+  - "*/delete-account"
+`
+	cfg, err := ParseScopeYAML([]byte(yamlContent))
+	if err != nil {
+		t.Fatalf("ParseScopeYAML failed: %v", err)
+	}
+
+	tests := []struct {
+		target   string
+		expected bool
+		name     string
+	}{
+		{"https://example.com/logout", false, "Exact */logout blocked"},
+		{"https://example.com/logout?all=1", false, "*/logout with query string blocked"},
+		{"https://sub.example.com/logout/confirm", false, "Subpath under */logout blocked"},
+		{"https://sub.example.com/delete-account", false, "*/delete-account on subdomain blocked"},
+		{"https://example.com/logout-help", true, "Non-boundary prefix should not false-match"},
+		{"https://example.com/dashboard", true, "Normal path allowed"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := ValidateTarget(tt.target, cfg)
+			if res.Allowed != tt.expected {
+				t.Errorf("Target %q expected allowed=%v, got=%v (reason: %s)", tt.target, tt.expected, res.Allowed, res.Reason)
+			}
+		})
+	}
+}
+
+func TestScopeNilIsNotUnrestricted(t *testing.T) {
+	var nilCfg *ScopeConfig
+	if nilCfg.IsUnrestricted() {
+		t.Errorf("Expected (*ScopeConfig)(nil).IsUnrestricted() to be false")
+	}
+}
+
+func TestScopeRegexFallback(t *testing.T) {
+	yamlContent := `
+in_scope:
+  - "*.example.com"
+out_of_scope:
+  - "/\\/internal\\/[0-9]+/"
+  - "^https://secret\\.example\\.com/.*$"
+`
+	cfg, err := ParseScopeYAML([]byte(yamlContent))
+	if err != nil {
+		t.Fatalf("ParseScopeYAML failed: %v", err)
+	}
+
+	if res := ValidateTarget("https://app.example.com/internal/42", cfg); res.Allowed {
+		t.Errorf("Expected /regex/ rule to block matching URL")
+	}
+	if res := ValidateTarget("https://secret.example.com/data", cfg); res.Allowed {
+		t.Errorf("Expected ^...$ regex rule to block matching URL")
+	}
+	if res := ValidateTarget("https://app.example.com/public", cfg); !res.Allowed {
+		t.Errorf("Expected non-matching URL to be allowed, got: %s", res.Reason)
+	}
+}
+
+func TestScopeRestrictedAndTestingAccountsParsing(t *testing.T) {
+	yamlContent := `
+targets:
+  - "example.com"
+restricted:
+  destructive_actions: true
+  denial_of_service: true
+testing_accounts:
+  - role: "standard_user"
+    username: "researcher_a"
+    token_env: "USER_A_TOKEN"
+  - role: "admin_user"
+    username: "researcher_b"
+    token_env: "USER_B_TOKEN"
+`
+	cfg, err := ParseScopeYAML([]byte(yamlContent))
+	if err != nil {
+		t.Fatalf("ParseScopeYAML failed: %v", err)
+	}
+	if !cfg.Restricted["destructive_actions"] || !cfg.Restricted["denial_of_service"] {
+		t.Errorf("Expected restricted flags parsed, got: %+v", cfg.Restricted)
+	}
+	if len(cfg.TestingAccounts) != 2 {
+		t.Fatalf("Expected 2 testing accounts, got %d", len(cfg.TestingAccounts))
+	}
+	if cfg.TestingAccounts[0].Role != "standard_user" || cfg.TestingAccounts[0].Username != "researcher_a" || cfg.TestingAccounts[0].TokenEnv != "USER_A_TOKEN" {
+		t.Errorf("Unexpected first testing account: %+v", cfg.TestingAccounts[0])
+	}
+}
+
+func TestScopeAllowIPsFalseBlocksRawIP(t *testing.T) {
+	yamlContent := `
+targets:
+  - "*"
+allow_ips: false
+`
+	cfg, err := ParseScopeYAML([]byte(yamlContent))
+	if err != nil {
+		t.Fatalf("ParseScopeYAML failed: %v", err)
+	}
+	if res := ValidateTarget("http://127.0.0.1:8080/api", cfg); res.Allowed {
+		t.Errorf("Expected allow_ips: false to block raw IP target, got allowed")
+	}
+	if res := ValidateTarget("http://10.0.0.1/", cfg); res.Allowed {
+		t.Errorf("Expected allow_ips: false to block private raw IP target, got allowed")
+	}
+	if res := ValidateTarget("https://example.com/api", cfg); !res.Allowed {
+		t.Errorf("Expected domain target to still be allowed when allow_ips: false, got: %s", res.Reason)
+	}
+}
+
+func TestFindScopeConfigReturnsErrorOnMalformedYAML(t *testing.T) {
+	tmpDir := t.TempDir()
+	targetDir := filepath.Join(tmpDir, "reports", "broken_slug")
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Write invalid YAML
+	if err := os.WriteFile(filepath.Join(targetDir, "scope.yaml"), []byte("targets: [unterminated\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Also write valid root scope.yaml to verify malformed per-target file is NOT silently skipped
+	if err := os.WriteFile(filepath.Join(tmpDir, "scope.yaml"), []byte("targets:\n  - \"*\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, _, err := FindScopeConfig(tmpDir, "broken_slug")
+	if err == nil || cfg != nil {
+		t.Fatalf("Expected FindScopeConfig to return error on malformed per-target scope.yaml, got cfg=%v err=%v", cfg, err)
+	}
+}
+
+func TestScopeWildcardPathNormalizationBypass(t *testing.T) {
+	yamlContent := `
+in_scope:
+  - "*.example.com"
+out_of_scope:
+  - "*/logout"
+  - "*/delete-account"
+`
+	cfg, err := ParseScopeYAML([]byte(yamlContent))
+	if err != nil {
+		t.Fatalf("ParseScopeYAML failed: %v", err)
+	}
+
+	bypassAttempts := []string{
+		"https://example.com//logout",
+		"https://example.com/./logout",
+		"https://example.com/api/../logout",
+		"https://example.com/%6cogout",
+		"https://example.com/api/..%2fdelete-account",
+	}
+	for _, target := range bypassAttempts {
+		if res := ValidateTarget(target, cfg); res.Allowed {
+			t.Errorf("Expected path normalization bypass %q to be blocked, got allowed (reason: %s)", target, res.Reason)
+		}
+	}
+}
+
+func TestScopeRegexPreservesUppercaseClasses(t *testing.T) {
+	yamlContent := `
+in_scope:
+  - "*.example.com"
+out_of_scope:
+  - "/\\/id\\/\\D+/"
+`
+	cfg, err := ParseScopeYAML([]byte(yamlContent))
+	if err != nil {
+		t.Fatalf("ParseScopeYAML failed: %v", err)
+	}
+	// \D+ means non-digits: /id/abc MUST be blocked, /id/123 MUST be allowed
+	if res := ValidateTarget("https://app.example.com/id/abc", cfg); res.Allowed {
+		t.Errorf("Expected \\D+ regex to block /id/abc")
+	}
+	if res := ValidateTarget("https://app.example.com/id/123", cfg); !res.Allowed {
+		t.Errorf("Expected \\D+ regex to allow numeric /id/123, got blocked: %s", res.Reason)
+	}
+}
+
+func TestScopeAllowIPsFalseBlocksNonCanonicalIPs(t *testing.T) {
+	yamlContent := `
+targets:
+  - "*"
+allow_ips: false
+`
+	cfg, err := ParseScopeYAML([]byte(yamlContent))
+	if err != nil {
+		t.Fatalf("ParseScopeYAML failed: %v", err)
+	}
+
+	nonCanonical := []string{
+		"http://2130706433/",
+		"http://0x7f000001/",
+		"http://0177.0.0.1/",
+		"http://[fe80::1%25eth0]/",
+	}
+	for _, target := range nonCanonical {
+		if res := ValidateTarget(target, cfg); res.Allowed {
+			t.Errorf("Expected non-canonical IP %q to be blocked when allow_ips: false", target)
+		}
+	}
+}
+
+func TestNoiseProfileLimits(t *testing.T) {
+	cases := []struct {
+		yamlProfile string
+		wantDef     int
+		wantMax     int
+	}{
+		{"off", 0, 0},
+		{"quiet", 2, 5},
+		{"balanced", 10, 25},
+		{"", 10, 25},
+		{"aggressive", 25, 50},
+	}
+	for _, tc := range cases {
+		raw := "targets:\n  - \"example.com\"\n"
+		if tc.yamlProfile != "" {
+			raw += "noise_profile: " + tc.yamlProfile + "\n"
+		}
+		cfg, err := ParseScopeYAML([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseScopeYAML(%q): %v", tc.yamlProfile, err)
+		}
+		gotDef, gotMax := cfg.EffectiveRateLimits()
+		if gotDef != tc.wantDef || gotMax != tc.wantMax {
+			t.Errorf("profile %q: got (%d, %d), want (%d, %d)", tc.yamlProfile, gotDef, gotMax, tc.wantDef, tc.wantMax)
+		}
+	}
+}
+
+
+

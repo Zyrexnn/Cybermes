@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"cybermes/pkg/nmap"
-	"cybermes/pkg/scope"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -17,6 +16,11 @@ func (s *Server) registerNmapTools() {
 	nmapTool := mcp.NewTool(
 		"cybermes_nmap_scan",
 		mcp.WithDescription("Discover open TCP ports and fingerprint services with nmap (unprivileged connect scan) or the native Go fallback engine. Rate-limited, Scope Guard enforced, raw output preserved to recon/."),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(true),
+		mcp.WithOutputSchema[nmap.ScanResult](),
 		mcp.WithString(
 			"target",
 			mcp.Required(),
@@ -33,7 +37,7 @@ func (s *Server) registerNmapTools() {
 		),
 		mcp.WithNumber(
 			"rate_limit",
-			mcp.Description("Max concurrent probes / nmap --max-rate (default: 25, max: 100)."),
+			mcp.Description("Max concurrent probes / nmap --max-rate (default: 25, max: 25)."),
 			mcp.DefaultNumber(25),
 		),
 		mcp.WithNumber(
@@ -76,10 +80,7 @@ func (s *Server) handleNmapScan(ctx context.Context, request mcp.CallToolRequest
 	}
 
 	ports := strings.TrimSpace(request.GetString("ports", "top-100"))
-	rateLimit := request.GetInt("rate_limit", 25)
-	if rateLimit <= 0 || rateLimit > 100 {
-		rateLimit = 25
-	}
+	requestedRate := request.GetInt("rate_limit", 0)
 	timeoutSec := request.GetInt("timeout_seconds", 60)
 	if timeoutSec <= 0 {
 		timeoutSec = 60
@@ -88,14 +89,16 @@ func (s *Server) handleNmapScan(ctx context.Context, request mcp.CallToolRequest
 	preferNmap := request.GetBool("prefer_nmap", true)
 	format := request.GetString("format", "markdown")
 
-	// Scope Guard check
-	cfg, _, err := scope.FindScopeConfig(s.cfg.RootDir, targetSlug)
-	if err == nil && cfg != nil {
-		val := scope.ValidateTarget(target, cfg)
-		if !val.Allowed {
-			return mcp.NewToolResultError(fmt.Sprintf("Scope Guard Violation: %s", val.Reason)), nil
-		}
+	// Scope Guard check (unified fail-closed helper) + noise_profile rate cap
+	cfg, scopeErr := s.loadAndEnforceScope(target, targetSlug)
+	if scopeErr != nil {
+		return scopeErr, nil
 	}
+	defRate, maxRate := cfg.EffectiveRateLimits()
+	if maxRate == 0 {
+		return mcp.NewToolResultError("Scope Guard Violation: noise_profile is set to 'off'; active port scanning is disabled"), nil
+	}
+	rateLimit := normalizeRateLimit(requestedRate, defRate, maxRate)
 
 	reconDir := filepath.Join(s.cfg.RootDir, "recon", targetSlug)
 
@@ -114,13 +117,16 @@ func (s *Server) handleNmapScan(ctx context.Context, request mcp.CallToolRequest
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("Port scan failed: %v", err)), nil
 	}
+	if res.OpenPorts == nil {
+		res.OpenPorts = []nmap.PortResult{}
+	}
 
 	if strings.ToLower(format) == "json" {
 		data, err := json.MarshalIndent(res, "", "  ")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to format JSON: %v", err)), nil
 		}
-		return mcp.NewToolResultText(string(data)), nil
+		return mcp.NewToolResultStructured(res, string(data)), nil
 	}
 
 	var sb strings.Builder
@@ -139,7 +145,7 @@ func (s *Server) handleNmapScan(ctx context.Context, request mcp.CallToolRequest
 
 	if len(res.OpenPorts) == 0 {
 		sb.WriteString("✅ **No open TCP ports detected** in the scanned range.\n")
-		return mcp.NewToolResultText(sb.String()), nil
+		return mcp.NewToolResultStructured(res, sb.String()), nil
 	}
 
 	sb.WriteString("| Port | State | Service | Version / Banner |\n")
@@ -157,5 +163,5 @@ func (s *Server) handleNmapScan(ctx context.Context, request mcp.CallToolRequest
 			p.Port, p.Protocol, p.State, svc, detail))
 	}
 
-	return mcp.NewToolResultText(sb.String()), nil
+	return mcp.NewToolResultStructured(res, sb.String()), nil
 }

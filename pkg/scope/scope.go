@@ -1,16 +1,22 @@
 package scope
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
+	stdpath "path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
+
+// ErrScopeNotFound is returned when no scope.yaml candidate file exists on disk.
+var ErrScopeNotFound = errors.New("no scope.yaml found")
 
 var slugRegex = regexp.MustCompile(`[^a-z0-9_-]+`)
 
@@ -80,27 +86,61 @@ func ScaffoldTargetScope(rootDir, targetSlug, initialTarget string) (string, err
 	return scopePath, nil
 }
 
+// TestingAccount represents an authorized test account defined in scope.yaml.
+type TestingAccount struct {
+	Role     string `yaml:"role" json:"role"`
+	Username string `yaml:"username" json:"username"`
+	TokenEnv string `yaml:"token_env" json:"token_env"`
+}
+
 // ScopeConfig represents target scope definitions from scope.yaml.
 //
 // Two schema flavors are supported and merged:
 //   - in_scope / out_of_scope (granular rule lists used by per-target files)
 //   - targets (program-level allowlist used by the root scope.yaml)
 type ScopeConfig struct {
-	Name                  string   `yaml:"name" json:"name"`
-	TargetSlug            string   `yaml:"target_slug" json:"target_slug"`
-	DynamicTargetOverride bool     `yaml:"dynamic_target_override" json:"dynamic_target_override"`
-	InScope               []string `yaml:"in_scope" json:"in_scope"`
-	OutOfScope            []string `yaml:"out_of_scope" json:"out_of_scope"`
-	Targets               []string `yaml:"targets" json:"targets"`
-	AllowIPs              bool     `yaml:"allow_ips" json:"allow_ips"`
-	MaxRequests           int      `yaml:"max_requests" json:"max_requests"`
+	Name                  string           `yaml:"name" json:"name"`
+	TargetSlug            string           `yaml:"target_slug" json:"target_slug"`
+	DynamicTargetOverride bool             `yaml:"dynamic_target_override" json:"dynamic_target_override"`
+	InScope               []string         `yaml:"in_scope" json:"in_scope"`
+	OutOfScope            []string         `yaml:"out_of_scope" json:"out_of_scope"`
+	Targets               []string         `yaml:"targets" json:"targets"`
+	AllowIPs              *bool            `yaml:"allow_ips" json:"allow_ips,omitempty"`
+	MaxRequests           int              `yaml:"max_requests" json:"max_requests"`
+	NoiseProfile          string           `yaml:"noise_profile" json:"noise_profile,omitempty"`
+	Restricted            map[string]bool  `yaml:"restricted" json:"restricted,omitempty"`
+	TestingAccounts       []TestingAccount `yaml:"testing_accounts" json:"testing_accounts,omitempty"`
+}
+
+// NoiseProfileLimits maps a scope noise_profile ("off", "quiet", "balanced", "aggressive")
+// to uniform (defaultRate, maxRate) requests-per-second caps across all active tools.
+func NoiseProfileLimits(profile string) (defaultRate int, maxRate int) {
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "off":
+		return 0, 0
+	case "quiet":
+		return 2, 5
+	case "aggressive":
+		return 25, 50
+	default: // "balanced" or unset
+		return 10, 25
+	}
+}
+
+// EffectiveRateLimits returns the uniform (defaultRate, maxRate) caps for this scope config.
+func (c *ScopeConfig) EffectiveRateLimits() (defaultRate int, maxRate int) {
+	if c == nil {
+		return NoiseProfileLimits("balanced")
+	}
+	return NoiseProfileLimits(c.NoiseProfile)
 }
 
 // IsUnrestricted reports whether the scope allows all targets without whitelist
 // restrictions (either via dynamic_target_override: true or wildcard targets: ["*"]).
+// A nil config is never considered unrestricted.
 func (c *ScopeConfig) IsUnrestricted() bool {
 	if c == nil {
-		return true
+		return false
 	}
 	if c.DynamicTargetOverride {
 		return true
@@ -183,15 +223,23 @@ func FindScopeConfig(rootDir string, targetSlug string) (*ScopeConfig, string, e
 	}
 
 	for _, path := range candidates {
-		if fi, err := os.Stat(path); err == nil && !fi.IsDir() {
-			cfg, err := ParseScopeFile(path)
-			if err == nil {
-				return cfg, path, nil
+		fi, err := os.Stat(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
 			}
+			return nil, path, fmt.Errorf("cannot access scope config at '%s': %w", path, err)
+		}
+		if !fi.IsDir() {
+			cfg, err := ParseScopeFile(path)
+			if err != nil {
+				return nil, path, fmt.Errorf("malformed scope config at '%s': %w", path, err)
+			}
+			return cfg, path, nil
 		}
 	}
 
-	return nil, "", fmt.Errorf("no scope.yaml found for target '%s'", targetSlug)
+	return nil, "", fmt.Errorf("%w for target '%s'", ErrScopeNotFound, targetSlug)
 }
 
 // NormalizeTarget parses and normalizes a target input (URL, domain, or IP:Port).
@@ -213,12 +261,66 @@ func NormalizeTarget(rawTarget string) (scheme, host, port, path string, err err
 	scheme = strings.ToLower(u.Scheme)
 	host = u.Hostname()
 	port = u.Port()
-	path = u.Path
+	rawPath := u.EscapedPath()
+	if rawPath == "" {
+		rawPath = u.Path
+	}
+	unescaped, err := url.PathUnescape(rawPath)
+	if err != nil {
+		return "", "", "", "", fmt.Errorf("invalid percent-encoding in target path: %w", err)
+	}
+	path = unescaped
 	if path == "" {
 		path = "/"
+	} else {
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		path = stdpath.Clean(path)
 	}
 
 	return scheme, strings.ToLower(host), port, path, nil
+}
+
+// isIPLiteral reports whether host is a standard or non-canonical IP literal
+// (IPv4/IPv6, IPv6 with zone ID, integer IPv4, hex/octal dotted IPv4).
+func isIPLiteral(host string) bool {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return false
+	}
+	if net.ParseIP(h) != nil {
+		return true
+	}
+	// IPv6 with zone ID (e.g. fe80::1%eth0 or fe80::1%25eth0)
+	if idx := strings.Index(h, "%"); idx > 0 {
+		if net.ParseIP(h[:idx]) != nil {
+			return true
+		}
+	}
+	// Single numeric/hex/octal IPv4 (e.g. 2130706433, 0x7f000001)
+	if _, err := strconv.ParseUint(h, 0, 32); err == nil {
+		return true
+	}
+	// Dotted non-canonical IPv4 (e.g. 0177.0.0.1, 0x7f.0.0.1)
+	parts := strings.Split(h, ".")
+	if len(parts) >= 2 && len(parts) <= 4 {
+		allNum := true
+		for _, p := range parts {
+			if p == "" {
+				allNum = false
+				break
+			}
+			if _, err := strconv.ParseUint(p, 0, 32); err != nil {
+				allNum = false
+				break
+			}
+		}
+		if allNum {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateTarget checks whether a given target is permitted under the ScopeConfig rules.
@@ -262,6 +364,20 @@ func ValidateTarget(rawTarget string, cfg *ScopeConfig) ValidationResult {
 			Allowed:    false,
 			Target:     rawTarget,
 			Reason:     fmt.Sprintf("Invalid target format: %v", err),
+			ScopeFound: true,
+		}
+	}
+
+	// 0. Check explicit allow_ips: false policy
+	if cfg.AllowIPs != nil && !*cfg.AllowIPs && isIPLiteral(host) {
+		return ValidationResult{
+			Allowed:    false,
+			Target:     rawTarget,
+			Host:       host,
+			Port:       port,
+			Path:       path,
+			MatchedBy:  "allow_ips: false",
+			Reason:     fmt.Sprintf("Target '%s' uses raw IP '%s' which is prohibited by allow_ips: false", rawTarget, host),
 			ScopeFound: true,
 		}
 	}
@@ -385,12 +501,23 @@ func effectivePort(scheme, port string) string {
 
 // matchesRule evaluates host, port, path, or rawTarget against a single rule pattern.
 func matchesRule(scheme, host, port, path, rawTarget, rule string) bool {
-	rule = strings.ToLower(strings.TrimSpace(rule))
+	origRule := strings.TrimSpace(rule)
+	rule = strings.ToLower(origRule)
 	host = strings.ToLower(host)
+	normPath := strings.ToLower(path)
+	origRaw := strings.TrimSpace(rawTarget)
 
 	// Global wildcard: matches any target.
 	if rule == "*" {
 		return true
+	}
+
+	// Wildcard host + path suffix matching (e.g. */logout, */delete-account)
+	if strings.HasPrefix(rule, "*/") {
+		suffix := strings.TrimPrefix(rule, "*")
+		if normPath == suffix || strings.HasPrefix(normPath, suffix+"/") {
+			return true
+		}
 	}
 
 	// CIDR check (e.g. 192.168.1.0/24)
@@ -415,13 +542,13 @@ func matchesRule(scheme, host, port, path, rawTarget, rule string) bool {
 			effRPort := effectivePort(rScheme, rPort)
 			portMatch := (rPort == "" || port == rPort || effPort == effRPort)
 			if host == rHost && portMatch {
-				if rPath == "/" || strings.HasPrefix(path, rPath) {
+				if rPath == "/" || strings.HasPrefix(normPath, strings.ToLower(rPath)) {
 					return true
 				}
 			}
 		}
 	} else if strings.HasPrefix(rule, "/") {
-		if strings.HasPrefix(path, rule) {
+		if strings.HasPrefix(normPath, rule) {
 			return true
 		}
 	}
@@ -447,10 +574,20 @@ func matchesRule(scheme, host, port, path, rawTarget, rule string) bool {
 		return true
 	}
 
-	// Regex fallback if rule starts and ends with /
-	if strings.HasPrefix(rule, "^") || strings.HasSuffix(rule, "$") {
-		if re, err := regexp.Compile(rule); err == nil {
-			if re.MatchString(rawTarget) || re.MatchString(host) {
+	// Regex fallback: supports /pattern/ (with regex metacharacters) or ^... / ...$ anchors.
+	// Preserves original case so regex classes like \D, \S, \W, \B are not corrupted.
+	var regexPattern string
+	if strings.HasPrefix(origRule, "^") || strings.HasSuffix(origRule, "$") {
+		regexPattern = origRule
+	} else if strings.HasPrefix(origRule, "/") && strings.HasSuffix(origRule, "/") && len(origRule) > 2 {
+		inner := origRule[1 : len(origRule)-1]
+		if strings.ContainsAny(inner, `\.+*?[]()|^$`) {
+			regexPattern = inner
+		}
+	}
+	if regexPattern != "" {
+		if re, err := regexp.Compile(regexPattern); err == nil {
+			if re.MatchString(origRaw) || re.MatchString(host) {
 				return true
 			}
 		}

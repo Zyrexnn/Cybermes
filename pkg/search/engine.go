@@ -3,6 +3,10 @@ package search
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,6 +16,242 @@ import (
 	"sync"
 	"unicode/utf8"
 )
+
+const indexCacheVersion = 2
+
+var indexFileMu sync.Mutex
+
+// DirFingerprint captures lightweight file-tree state for mtime/rename-based cache invalidation.
+type DirFingerprint struct {
+	FileCount   int    `json:"file_count"`
+	MaxMtimeNs  int64  `json:"max_mtime_ns"`
+	TotalSize   int64  `json:"total_size"`
+	EntriesHash string `json:"entries_hash"`
+}
+
+// IndexedFileRecord is the JSON-serializable representation of an indexed knowledge file.
+type IndexedFileRecord struct {
+	Path      string `json:"path"`
+	NameLower string `json:"name_lower"`
+	RelLower  string `json:"rel_lower"`
+}
+
+// PersistedIndex stores both knowledge and skills index caches in .cybermes/cache/index.json.
+type PersistedIndex struct {
+	Version        int                 `json:"version"`
+	KnowledgeDir   string              `json:"knowledge_dir,omitempty"`
+	KnowledgeFP    DirFingerprint      `json:"knowledge_fp"`
+	KnowledgeFiles []IndexedFileRecord `json:"knowledge_files,omitempty"`
+	SkillsDir      string              `json:"skills_dir,omitempty"`
+	SkillsFP       DirFingerprint      `json:"skills_fp"`
+	Skills         json.RawMessage     `json:"skills,omitempty"`
+}
+
+// CacheFilePath returns the workspace path to .cybermes/cache/index.json.
+func CacheFilePath(rootDir string) string {
+	return filepath.Join(rootDir, ".cybermes", "cache", "index.json")
+}
+
+// ComputeDirFingerprint walks baseDir without reading file contents to compute
+// a deterministic (count, max mtime, total size, sorted entries hash) fingerprint for cache invalidation.
+func ComputeDirFingerprint(baseDir string, skipDir func(name string, path string) bool, matchFile func(name string) bool) DirFingerprint {
+	var fp DirFingerprint
+	cleanBase := filepath.Clean(baseDir)
+	if info, err := os.Stat(cleanBase); err == nil {
+		fp.MaxMtimeNs = info.ModTime().UnixNano()
+	} else {
+		return fp
+	}
+	var entries []string
+	_ = filepath.WalkDir(cleanBase, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != cleanBase && skipDir != nil && skipDir(d.Name(), path) {
+				return filepath.SkipDir
+			}
+			if info, iErr := d.Info(); iErr == nil {
+				if mt := info.ModTime().UnixNano(); mt > fp.MaxMtimeNs {
+					fp.MaxMtimeNs = mt
+				}
+			}
+			return nil
+		}
+		if matchFile != nil && !matchFile(d.Name()) {
+			return nil
+		}
+		fp.FileCount++
+		rel, _ := filepath.Rel(cleanBase, path)
+		var size, mt int64
+		if info, iErr := d.Info(); iErr == nil {
+			mt = info.ModTime().UnixNano()
+			if mt > fp.MaxMtimeNs {
+				fp.MaxMtimeNs = mt
+			}
+			size = info.Size()
+			fp.TotalSize += size
+		}
+		entries = append(entries, fmt.Sprintf("%s|%d|%d", filepath.ToSlash(rel), size, mt))
+		return nil
+	})
+	sort.Strings(entries)
+	h := sha256.New()
+	for _, e := range entries {
+		_, _ = h.Write([]byte(e))
+		_, _ = h.Write([]byte{'\n'})
+	}
+	fp.EntriesHash = hex.EncodeToString(h.Sum(nil))
+	return fp
+}
+
+func resolveCachePathWithMissingTail(absPath string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(absPath)
+	if err == nil {
+		return resolved, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", err
+	}
+	var tail []string
+	cur := absPath
+	for {
+		if lfi, lErr := os.Lstat(cur); lErr == nil {
+			if lfi.Mode()&os.ModeSymlink != 0 {
+				return "", fmt.Errorf("dangling symlink rejected: %s", cur)
+			}
+		} else if !os.IsNotExist(lErr) {
+			return "", lErr
+		}
+		parent := filepath.Dir(cur)
+		base := filepath.Base(cur)
+		if parent == cur {
+			return "", err
+		}
+		tail = append([]string{base}, tail...)
+		cur = parent
+		resolvedParent, pErr := filepath.EvalSymlinks(cur)
+		if pErr == nil {
+			return filepath.Join(append([]string{resolvedParent}, tail...)...), nil
+		}
+		if !os.IsNotExist(pErr) {
+			return "", pErr
+		}
+	}
+}
+
+func isSafeCachePath(rootDir, targetPath string) bool {
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return false
+	}
+	resRoot, err := resolveCachePathWithMissingTail(absRoot)
+	if err != nil {
+		return false
+	}
+	resTarget, err := resolveCachePathWithMissingTail(absTarget)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(resRoot, resTarget)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// LoadPersistedIndex loads .cybermes/cache/index.json safely. Returns nil on missing/invalid/unsafe cache.
+func LoadPersistedIndex(rootDir string) *PersistedIndex {
+	if strings.TrimSpace(rootDir) == "" {
+		return nil
+	}
+	indexFileMu.Lock()
+	defer indexFileMu.Unlock()
+
+	cachePath := CacheFilePath(rootDir)
+	if !isSafeCachePath(rootDir, cachePath) {
+		return nil
+	}
+	fi, err := os.Stat(cachePath)
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
+	data, err := os.ReadFile(cachePath)
+	if err != nil {
+		return nil
+	}
+	var idx PersistedIndex
+	if err := json.Unmarshal(data, &idx); err != nil || idx.Version != indexCacheVersion {
+		return nil
+	}
+	return &idx
+}
+
+// UpdatePersistedIndex atomically merges updates into .cybermes/cache/index.json.
+func UpdatePersistedIndex(rootDir string, mutate func(*PersistedIndex)) {
+	if strings.TrimSpace(rootDir) == "" || mutate == nil {
+		return
+	}
+	indexFileMu.Lock()
+	defer indexFileMu.Unlock()
+
+	cachePath := CacheFilePath(rootDir)
+	if !isSafeCachePath(rootDir, cachePath) {
+		return
+	}
+	var idx PersistedIndex
+	if fi, statErr := os.Stat(cachePath); statErr == nil && fi.Mode().IsRegular() {
+		if data, err := os.ReadFile(cachePath); err == nil {
+			if err := json.Unmarshal(data, &idx); err != nil || idx.Version != indexCacheVersion {
+				idx = PersistedIndex{Version: indexCacheVersion}
+			}
+		} else {
+			idx = PersistedIndex{Version: indexCacheVersion}
+		}
+	} else {
+		idx = PersistedIndex{Version: indexCacheVersion}
+	}
+	idx.Version = indexCacheVersion
+	mutate(&idx)
+
+	cacheDir := filepath.Dir(cachePath)
+	if !isSafeCachePath(rootDir, cacheDir) {
+		return
+	}
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		return
+	}
+	out, err := json.MarshalIndent(&idx, "", "  ")
+	if err != nil {
+		return
+	}
+	tmpFile, err := os.CreateTemp(cacheDir, ".index-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(out); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := tmpFile.Chmod(0644); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := os.Rename(tmpPath, cachePath); err != nil {
+		_ = os.Remove(tmpPath)
+	}
+}
 
 var (
 	headingRegex = regexp.MustCompile(`^#{1,4}\s+(.+)$`)
@@ -85,10 +325,12 @@ type indexedFile struct {
 }
 
 type Searcher struct {
-	BaseDir   string
-	RootDir   string
-	cacheMu   sync.RWMutex
-	fileCache []indexedFile
+	BaseDir        string
+	RootDir        string
+	cacheMu        sync.RWMutex
+	fileCache      []indexedFile
+	cacheFP        DirFingerprint
+	loadedFromDisk bool
 }
 
 func NewSearcher(baseDir, rootDir string) *Searcher {
@@ -98,73 +340,123 @@ func NewSearcher(baseDir, rootDir string) *Searcher {
 	}
 }
 
+// LastLoadFromDiskCache reports whether the most recent cache hydration came from .cybermes/cache/index.json.
+func (s *Searcher) LastLoadFromDiskCache() bool {
+	s.cacheMu.RLock()
+	defer s.cacheMu.RUnlock()
+	return s.loadedFromDisk
+}
+
+func knowledgeSkipDir(name, _ string) bool {
+	return name == ".git" || name == "node_modules" || name == "site" || name == "vendor"
+}
+
+func knowledgeMatchFile(name string) bool {
+	lower := strings.ToLower(name)
+	if !strings.HasSuffix(lower, ".md") && !strings.HasSuffix(lower, ".txt") {
+		return false
+	}
+	return lower != "summary.md" && lower != "_sidebar.md" && lower != "toc.md"
+}
+
+func filterFilesByPrefix(files []indexedFile, baseDir, searchPath string) []indexedFile {
+	if searchPath == baseDir {
+		return files
+	}
+	var subset []indexedFile
+	for _, f := range files {
+		if strings.HasPrefix(f.path, searchPath) {
+			subset = append(subset, f)
+		}
+	}
+	return subset
+}
+
 type candidateFile struct {
 	path  string
 	score int
 }
 
 func (s *Searcher) getFileList(searchPath string) []indexedFile {
+	curFP := ComputeDirFingerprint(s.BaseDir, knowledgeSkipDir, knowledgeMatchFile)
+
 	s.cacheMu.RLock()
-	if len(s.fileCache) > 0 {
+	if len(s.fileCache) > 0 && s.cacheFP == curFP {
 		cached := s.fileCache
 		s.cacheMu.RUnlock()
-		if searchPath == s.BaseDir {
-			return cached
-		}
-		var subset []indexedFile
-		for _, f := range cached {
-			if strings.HasPrefix(f.path, searchPath) {
-				subset = append(subset, f)
-			}
-		}
-		return subset
+		return filterFilesByPrefix(cached, s.BaseDir, searchPath)
 	}
 	s.cacheMu.RUnlock()
 
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
-	if len(s.fileCache) > 0 {
-		return s.fileCache
+	if len(s.fileCache) > 0 && s.cacheFP == curFP {
+		return filterFilesByPrefix(s.fileCache, s.BaseDir, searchPath)
+	}
+
+	cleanBase := filepath.Clean(s.BaseDir)
+	if persisted := LoadPersistedIndex(s.RootDir); persisted != nil &&
+		persisted.KnowledgeDir == cleanBase &&
+		persisted.KnowledgeFP == curFP &&
+		len(persisted.KnowledgeFiles) > 0 {
+		hydrated := make([]indexedFile, 0, len(persisted.KnowledgeFiles))
+		for _, rec := range persisted.KnowledgeFiles {
+			hydrated = append(hydrated, indexedFile{
+				path:      rec.Path,
+				nameLower: rec.NameLower,
+				relLower:  rec.RelLower,
+			})
+		}
+		s.fileCache = hydrated
+		s.cacheFP = curFP
+		s.loadedFromDisk = true
+		return filterFilesByPrefix(hydrated, s.BaseDir, searchPath)
 	}
 
 	var allFiles []indexedFile
+	var records []IndexedFileRecord
 	_ = filepath.WalkDir(s.BaseDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		if d.IsDir() {
-			name := d.Name()
-			if name == ".git" || name == "node_modules" || name == "site" || name == "vendor" {
+			if path != cleanBase && knowledgeSkipDir(d.Name(), path) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 
-		name := strings.ToLower(d.Name())
-		if strings.HasSuffix(name, ".md") || strings.HasSuffix(name, ".txt") {
-			if name != "summary.md" && name != "_sidebar.md" && name != "toc.md" {
-				rel, _ := filepath.Rel(s.BaseDir, path)
-				allFiles = append(allFiles, indexedFile{
-					path:      path,
-					nameLower: name,
-					relLower:  strings.ToLower(filepath.ToSlash(rel)),
-				})
-			}
+		if knowledgeMatchFile(d.Name()) {
+			name := strings.ToLower(d.Name())
+			rel, _ := filepath.Rel(s.BaseDir, path)
+			relLower := strings.ToLower(filepath.ToSlash(rel))
+			allFiles = append(allFiles, indexedFile{
+				path:      path,
+				nameLower: name,
+				relLower:  relLower,
+			})
+			records = append(records, IndexedFileRecord{
+				Path:      path,
+				NameLower: name,
+				RelLower:  relLower,
+			})
 		}
 		return nil
 	})
 
 	s.fileCache = allFiles
-	if searchPath == s.BaseDir {
-		return allFiles
+	s.cacheFP = curFP
+	s.loadedFromDisk = false
+
+	if len(records) > 0 {
+		UpdatePersistedIndex(s.RootDir, func(idx *PersistedIndex) {
+			idx.KnowledgeDir = cleanBase
+			idx.KnowledgeFP = curFP
+			idx.KnowledgeFiles = records
+		})
 	}
-	var subset []indexedFile
-	for _, f := range allFiles {
-		if strings.HasPrefix(f.path, searchPath) {
-			subset = append(subset, f)
-		}
-	}
-	return subset
+
+	return filterFilesByPrefix(allFiles, s.BaseDir, searchPath)
 }
 
 func (s *Searcher) Search(query string, source string, limit int, maxChars int) ([]Snippet, error) {
