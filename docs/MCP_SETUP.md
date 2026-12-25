@@ -317,26 +317,45 @@ npx -y cybermes-mcp install --local
 
 ---
 
-## 🛡️ Complete Capabilities Catalog (15 Tools, Resources & Prompts)
+## 🛡️ Complete Capabilities Catalog (34 Tools, Resources & Prompts)
 
-### 🛠️ 15 Native MCP Tools
+### 🛠️ 34 Native MCP Tools
 | Tool Name | Engine & Scope | Auto-Approve | Purpose |
 | :--- | :--- | :---: | :--- |
-| `cybermes_generate_pdf` | PDF Engine / `chromedp` | ✔ Yes | Export pixel-perfect executive PDF security reports and interactive HTML dashboards. |
+| `cybermes_generate_pdf` | PDF Engine / `chromedp` | ✔ Yes | Export pixel-perfect executive PDF security reports and interactive HTML dashboards (with CSP & link sanitization). |
 | `cybermes_aggregate_report` | Aggregator Engine | ○ Ask | Compiles findings into `SUMMARY.md`, `metadata.json`, and `report.html`. |
-| `cybermes_validate_scope` | Scope Guard | ✔ Yes | Pre-flight validation against `scope.yaml` (Wildcard, CIDR, and Exclude rules). |
-| `cybermes_http_probe` | Native Go / `httpx` | ○ Ask | Web probing, TLS certificate inspection, response header analysis, and tech stack detection. |
-| `cybermes_recon_crawl` | Native Go / `katana` | ○ Ask | Smart Pipe token-budgeted crawler & JS bundle endpoint miner. |
-| `cybermes_subdomain_discovery`| Subfinder / crt.sh | ✔ Yes | Dual-engine subdomain discovery with certificate transparency stream deduplication. |
-| `cybermes_fuzz_endpoints` | ffuf / Worker Pool | ✔ Yes | Rate-limited directory and parameter discovery (20-25 req/s) with common.txt fallback. |
-| `cybermes_nmap_scan` | nmap / Native Go | ○ Ask | Rate-limited TCP port discovery & service fingerprinting with validated port specs. |
-| `cybermes_search_knowledge` | BM25 Engine | ✔ Yes | Sub-50ms query against 50,000+ curated offensive security payloads. |
-| `cybermes_list_skills` | Metadata Index | ✔ Yes | Catalog and filter 200+ offensive security playbooks and methodology SOPs. |
-| `cybermes_get_skill` | Markdown Parser | ✔ Yes | Retrieve complete offensive playbooks (e.g. `hunt-idor`, `hunt-llm-ai`, `jwt-oauth`). |
-| `cybermes_scan_secrets` | 48 Regex Patterns | ✔ Yes | High-precision credential & token leak scanner with automated value masking. |
+| `cybermes_validate_scope` | Scope Guard | ✔ Yes | Pre-flight validation against fail-closed `scope.yaml` (Wildcard, CIDR, Exclude, `restricted`/`allowed`, DNS never-list). |
+| `cybermes_http_probe` | Native Go / `httpx` | ○ Ask | Scope-guarded web probing, TLS inspection, tech detection, non-lossy raw capture + provenance manifest. |
+| `cybermes_http_request` | `httpguard` Transport | ○ Ask | Arbitrary method HTTP client with DNS pinning, `auth_profile` redaction, persistent budget, and provenanced capture. |
+| `cybermes_recon_crawl` | Native Go / `katana` | ○ Ask | Smart Pipe crawler + JS bundle/`robots.txt`/`sitemap.xml`/sourcemap discovery with scope post-filtering. |
+| `cybermes_subdomain_discovery`| Subfinder / crt.sh | ✔ Yes | Dual-engine subdomain discovery persisted non-lossy to `recon/<slug>/subdomains.txt`. |
+| `cybermes_fuzz_endpoints` | ffuf / Worker Pool | ✔ Yes | Guarded fuzzer with soft-404 auto-calibration, bounded recursion, custom methods, and parameter mining. |
+| `cybermes_nmap_scan` | nmap / Native Go | ○ Ask | Rate-limited TCP port discovery & service fingerprinting with DNS/scope validation. |
+| `cybermes_nuclei_scan` | Nuclei (On-Demand) | ○ Ask | Targeted template scanning with template ID allowlisting, `auth_profile`/headers, and provenanced dumps. |
+| `cybermes_search_knowledge` | Offline Index Engine | ✔ Yes | Sub-50ms query against 1,780+ curated security payload & methodology files (cached mtime/hash index). |
+| `cybermes_get_doc` | Confined Reader | ✔ Yes | Safe paginated reader for knowledge base documents. |
+| `cybermes_list_skills` | Metadata Index | ✔ Yes | Paginated catalog of 200+ security playbooks and methodology SOPs. |
+| `cybermes_get_skill` | Markdown Parser | ✔ Yes | Retrieve complete security playbooks (e.g. `hunt-idor`, `hunt-llm-ai`, `jwt-oauth`). |
+| `cybermes_scan_secrets` | 48 Regex Patterns | ✔ Yes | Workspace-confined (`os.Root`) credential scanner with local `0600` raw dump and masked MCP output. |
 | `cybermes_filter_stream` | Smart Pipe Scoring | ✔ Yes | Entropy & high-signal stream filtering to conserve LLM context window tokens. |
-| `cybermes_record_finding` | Workspace Manager | ○ Ask | Create structured finding reports in `reports/<slug>/findings/<sev>_<vuln>.md`. |
-| `cybermes_list_findings` | Aggregator Engine | ○ Ask | View all confirmed findings and severity matrix across active target workspaces. |
+| `cybermes_read_artifact` | Confined Reader | ✔ Yes | Symlink-safe paginated reader/grep for `recon/` and `reports/` artifacts. |
+| `cybermes_verify_evidence` | Provenance Verifier | ✔ Yes | Verifies HMAC provenance manifest, SHA-256, verbatim response quotes, and server-computed differential (PoE 0–4). |
+| `cybermes_compare` | Differential Engine | ✔ Yes | Server-side comparison between two provenanced captures using manifest-derived timing. |
+| `cybermes_record_finding` | PoE-Gated Manager | ○ Ask | Records verified findings (severity >= medium requires provenanced PoE >= 2) with 4-axis `vuln_class` dedup. |
+| `cybermes_record_evidence` | Evidence Logger | ✔ Yes | Logs informational observations and negative tests to `reports/<slug>/evidence/recon_notes.md`. |
+| `cybermes_record_coverage` | Coverage Ledger | ✔ Yes | Atomically upserts `(vuln_class, endpoint, role)` testing coverage to `coverage.json`. |
+| `cybermes_coverage_frontier`| Frontier Analyzer | ✔ Yes | Computes uncovered `vuln_class × endpoint × role` testing grid cells and gate readiness. |
+| `cybermes_retest_finding` | Retest Verifier | ○ Ask | Re-runs guarded capture for a recorded finding to determine `still_vulnerable` vs `fixed`. |
+| `cybermes_list_findings` | Read-Only Indexer | ✔ Yes | Strictly read-only paginated listing of confirmed findings (zero disk writes). |
+| `cybermes_export_curl` | Replay Exporter | ✔ Yes | Exports provenanced HTTP captures as safe, shell-escaped `curl` commands with `$ENV_VAR` placeholders. |
+| `cybermes_oob_helper` | OOB Marker / Live | ✔ Yes | Offline RFC 1123 correlation marker generator + opt-in live interactsh poller (`allow_live=true`). |
+| `cybermes_ingest_api` | OpenAPI / GraphQL | ✔ Yes | Parses OpenAPI 3/Swagger 2 (JSON/YAML) & GraphQL introspection into `recon/<slug>/api_inventory.json`. |
+| `cybermes_passive_urls` | gau / wayback / CDX | ✔ Yes | Scope-filtered historical URL archive collection saved to `recon/<slug>/passive_urls.txt`. |
+| `cybermes_race_test` | Synchronized Burst | ○ Ask | Runs synchronized parallel guarded HTTP requests to detect TOCTOU/race anomalies. |
+| `cybermes_jwt_inspect` | Offline JWT Audit | ✔ Yes | Decodes JWTs and checks `alg:none`, expiration, and weak HMAC secrets offline. |
+| `cybermes_idor_matrix` | Cross-Account Matrix| ○ Ask | Automated two-profile (`profile_a` vs `profile_b`) access-control differential matrix. |
+| `cybermes_verify_export` | Offline ZIP Verifier| ✔ Yes | Creates/verifies tamper-evident ZIP evidence bundles with `MANIFEST.sha256.json`. |
+| `cybermes_check_environment`| Diagnostic Engine | ✔ Yes | Read-only environment and toolchain readiness diagnostic. |
 
 ---
 
