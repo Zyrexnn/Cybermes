@@ -22,23 +22,31 @@ import (
 )
 
 var (
-	hrefRegex   = regexp.MustCompile(`(?i)(?:href|src|action)=["']([^"'#\s>]+)["']`)
-	apiEndpoint = regexp.MustCompile(`(?i)["'](/(?:api|v[0-9]|rest|graphql|admin|auth|oauth|users|invoices|orders|documents|internal)[^"'#\s]*)["']`)
+	hrefRegex       = regexp.MustCompile(`(?i)(?:href|src|action)=["']([^"'#\s>]+)["']`)
+	apiEndpoint     = regexp.MustCompile(`(?i)["'](/(?:api|v[0-9]|rest|graphql|admin|auth|oauth|users|invoices|orders|documents|internal)[^"'#\s]*)["']`)
+	sourceMapRegex  = regexp.MustCompile(`(?i)sourceMappingURL=([^\s*]+)`)
+	sitemapLocRegex = regexp.MustCompile(`(?i)<loc>\s*([^<\s]+)\s*</loc>`)
 )
 
 // CrawlOptions configures the crawler parameters.
 type CrawlOptions struct {
-	TargetURL    string
-	Depth        int
-	MaxEndpoints int
-	Timeout      time.Duration
-	ToolsDir     string
-	OutputDir    string
-	PreferKatana bool
-	UserAgent    string
+	TargetURL         string
+	Depth             int
+	MaxEndpoints      int
+	MaxPages          int
+	MaxBodyBytes      int64
+	Timeout           time.Duration
+	ToolsDir          string
+	OutputDir         string
+	PreferKatana      bool
+	UserAgent         string
 	Headers           map[string]string
 	Cookies           string
 	RedirectValidator func(nextURL string) error
+	URLValidator      func(ctx context.Context, rawURL string) error
+	HTTPClient        *http.Client
+	ProxyURL          string
+	RateLimit         int
 }
 
 // CrawlResult holds the summarized and filtered crawl discovery data.
@@ -90,7 +98,7 @@ func CrawlTarget(ctx context.Context, opts CrawlOptions) (*CrawlResult, error) {
 	var rawEndpoints []string
 	var engineUsed string
 
-	if opts.PreferKatana && opts.RedirectValidator == nil {
+	if opts.PreferKatana {
 		katanaPath := FindKatanaBinary(opts.ToolsDir)
 		if katanaPath != "" {
 			var err error
@@ -108,6 +116,25 @@ func CrawlTarget(ctx context.Context, opts CrawlOptions) (*CrawlResult, error) {
 			return nil, fmt.Errorf("native crawler failed: %w", err)
 		}
 		engineUsed = "native_go"
+	}
+
+	// Post-filter ALL endpoints (from both katana and native crawler) against scope validators
+	if opts.URLValidator != nil || opts.RedirectValidator != nil {
+		filtered := make([]string, 0, len(rawEndpoints))
+		for _, ep := range rawEndpoints {
+			ep = strings.TrimSpace(ep)
+			if ep == "" {
+				continue
+			}
+			if opts.URLValidator != nil && opts.URLValidator(ctx, ep) != nil {
+				continue
+			}
+			if opts.RedirectValidator != nil && opts.RedirectValidator(ep) != nil {
+				continue
+			}
+			filtered = append(filtered, ep)
+		}
+		rawEndpoints = filtered
 	}
 
 	duration := time.Since(startTime)
@@ -147,7 +174,8 @@ func CrawlTarget(ctx context.Context, opts CrawlOptions) (*CrawlResult, error) {
 			for _, item := range scoredList {
 				buf.WriteString(fmt.Sprintf("%s\n", item.Text))
 			}
-			_ = os.WriteFile(savedPath, buf.Bytes(), 0644)
+			_ = os.WriteFile(savedPath, buf.Bytes(), 0600)
+			_ = os.Chmod(savedPath, 0600)
 		}
 	}
 
@@ -181,6 +209,12 @@ func runKatana(ctx context.Context, katanaPath string, opts CrawlOptions) ([]str
 		"-jc",
 		"-silent",
 		"-ct", fmt.Sprintf("%ds", timeoutSec),
+	}
+	if opts.ProxyURL != "" {
+		args = append(args, "-proxy", opts.ProxyURL)
+	}
+	if opts.RateLimit > 0 {
+		args = append(args, "-rl", fmt.Sprintf("%d", opts.RateLimit))
 	}
 
 	if opts.Cookies != "" {
@@ -236,26 +270,46 @@ func runNativeCrawler(ctx context.Context, opts CrawlOptions) ([]string, error) 
 		return nil, fmt.Errorf("invalid base URL: %w", err)
 	}
 
-	client := &http.Client{
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
-		Timeout: 5 * time.Second,
-		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return fmt.Errorf("stopped after 10 redirects")
-			}
-			if opts.RedirectValidator != nil {
-				if err := opts.RedirectValidator(nextReq.URL.String()); err != nil {
-					return err
+	var client *http.Client
+	if opts.HTTPClient != nil {
+		client = opts.HTTPClient
+	} else {
+		client = &http.Client{
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			},
+			Timeout: 5 * time.Second,
+			CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
+				if len(via) >= 10 {
+					return fmt.Errorf("stopped after 10 redirects")
 				}
-			}
-			if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && strings.EqualFold(nextReq.URL.Scheme, "http") {
-				nextReq.Header.Del("Authorization")
-				nextReq.Header.Del("Cookie")
-			}
-			return nil
-		},
+				if opts.RedirectValidator != nil {
+					if err := opts.RedirectValidator(nextReq.URL.String()); err != nil {
+						return err
+					}
+				}
+				if opts.URLValidator != nil {
+					if err := opts.URLValidator(nextReq.Context(), nextReq.URL.String()); err != nil {
+						return err
+					}
+				}
+				if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && strings.EqualFold(nextReq.URL.Scheme, "http") {
+					nextReq.Header.Del("Authorization")
+					nextReq.Header.Del("Cookie")
+				}
+				return nil
+			},
+		}
+	}
+
+	isURLAllowed := func(raw string) bool {
+		if opts.URLValidator != nil && opts.URLValidator(ctx, raw) != nil {
+			return false
+		}
+		if opts.RedirectValidator != nil && opts.RedirectValidator(raw) != nil {
+			return false
+		}
+		return true
 	}
 
 	visited := make(map[string]bool)
@@ -265,7 +319,101 @@ func runNativeCrawler(ctx context.Context, opts CrawlOptions) ([]string, error) 
 	var endpointsMu sync.Mutex
 
 	queue := []string{opts.TargetURL}
-	maxPages := 30
+	maxPages := opts.MaxPages
+	if maxPages <= 0 {
+		maxPages = 60
+	}
+	maxBodyBytes := opts.MaxBodyBytes
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = 1024 * 1024
+	}
+
+	fetchBody := func(target string) string {
+		if !isURLAllowed(target) {
+			return ""
+		}
+		req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
+		if err != nil {
+			return ""
+		}
+		req.Header.Set("User-Agent", opts.UserAgent)
+		if opts.Cookies != "" {
+			req.Header.Set("Cookie", opts.Cookies)
+		}
+		for k, v := range opts.Headers {
+			if strings.TrimSpace(k) != "" {
+				req.Header.Set(strings.TrimSpace(k), strings.TrimSpace(v))
+			}
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return ""
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return ""
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+		return string(b)
+	}
+
+	addEndpoint := func(raw string, enqueue bool) {
+		resolved := resolveURL(baseURL, strings.TrimSpace(raw))
+		if resolved == "" || !isURLAllowed(resolved) {
+			return
+		}
+		endpointsMu.Lock()
+		endpoints[resolved] = true
+		endpointsMu.Unlock()
+		if enqueue && isSameHost(baseURL, resolved) {
+			queue = append(queue, resolved)
+		}
+	}
+
+	// Parse robots.txt and sitemap.xml on base host when allowed
+	sitemapURLs := []string{resolveURL(baseURL, "/sitemap.xml")}
+	if robotsURL := resolveURL(baseURL, "/robots.txt"); robotsURL != "" {
+		if robotsBody := fetchBody(robotsURL); robotsBody != "" {
+			scanner := bufio.NewScanner(strings.NewReader(robotsBody))
+			for scanner.Scan() {
+				line := strings.TrimSpace(scanner.Text())
+				if idx := strings.Index(line, "#"); idx >= 0 {
+					line = strings.TrimSpace(line[:idx])
+				}
+				if line == "" {
+					continue
+				}
+				lower := strings.ToLower(line)
+				switch {
+				case strings.HasPrefix(lower, "disallow:"), strings.HasPrefix(lower, "allow:"):
+					_, val, _ := strings.Cut(line, ":")
+					val = strings.TrimSpace(val)
+					if val != "" && val != "/" {
+						addEndpoint(val, false)
+					}
+				case strings.HasPrefix(lower, "sitemap:"):
+					_, val, _ := strings.Cut(line, ":")
+					if sm := resolveURL(baseURL, strings.TrimSpace(val)); sm != "" {
+						sitemapURLs = append(sitemapURLs, sm)
+					}
+				}
+			}
+		}
+	}
+	seenSitemaps := map[string]bool{}
+	for _, smURL := range sitemapURLs {
+		if smURL == "" || seenSitemaps[smURL] {
+			continue
+		}
+		seenSitemaps[smURL] = true
+		if smBody := fetchBody(smURL); smBody != "" {
+			for _, m := range sitemapLocRegex.FindAllStringSubmatch(smBody, -1) {
+				if len(m) > 1 {
+					addEndpoint(m[1], false)
+				}
+			}
+		}
+	}
 
 	crawlLoop:
 	for depth := 0; depth < opts.Depth && len(queue) > 0; depth++ {
@@ -303,7 +451,7 @@ func runNativeCrawler(ctx context.Context, opts CrawlOptions) ([]string, error) 
 				continue
 			}
 
-			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 			_ = resp.Body.Close()
 			bodyStr := string(bodyBytes)
 
@@ -313,15 +461,13 @@ func runNativeCrawler(ctx context.Context, opts CrawlOptions) ([]string, error) 
 				if len(m) > 1 {
 					extracted := strings.TrimSpace(m[1])
 					resolved := resolveURL(baseURL, extracted)
-					if resolved != "" {
+					if resolved != "" && isURLAllowed(resolved) {
 						endpointsMu.Lock()
 						endpoints[resolved] = true
 						endpointsMu.Unlock()
 
 						if isSameHost(baseURL, resolved) {
-							if opts.RedirectValidator == nil || opts.RedirectValidator(resolved) == nil {
-								nextQueue = append(nextQueue, resolved)
-							}
+							nextQueue = append(nextQueue, resolved)
 						}
 					}
 				}
@@ -333,10 +479,26 @@ func runNativeCrawler(ctx context.Context, opts CrawlOptions) ([]string, error) 
 				if len(am) > 1 {
 					extracted := strings.TrimSpace(am[1])
 					resolved := resolveURL(baseURL, extracted)
-					if resolved != "" {
+					if resolved != "" && isURLAllowed(resolved) {
 						endpointsMu.Lock()
 						endpoints[resolved] = true
 						endpointsMu.Unlock()
+					}
+				}
+			}
+
+			// 3. Extract sourceMappingURL references from JS bundles
+			smMatches := sourceMapRegex.FindAllStringSubmatch(bodyStr, -1)
+			for _, sm := range smMatches {
+				if len(sm) > 1 {
+					ref := strings.TrimSpace(sm[1])
+					if curParsed, pErr := url.Parse(curURL); pErr == nil {
+						resolved := resolveURL(curParsed, ref)
+						if resolved != "" && isURLAllowed(resolved) {
+							endpointsMu.Lock()
+							endpoints[resolved] = true
+							endpointsMu.Unlock()
+						}
 					}
 				}
 			}
