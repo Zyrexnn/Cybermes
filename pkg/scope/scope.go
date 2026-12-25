@@ -107,8 +107,32 @@ type ScopeConfig struct {
 	Targets               []string         `yaml:"targets" json:"targets"`
 	AllowIPs              *bool            `yaml:"allow_ips" json:"allow_ips,omitempty"`
 	MaxRequests           int              `yaml:"max_requests" json:"max_requests"`
+	NoiseProfile          string           `yaml:"noise_profile" json:"noise_profile,omitempty"`
 	Restricted            map[string]bool  `yaml:"restricted" json:"restricted,omitempty"`
 	TestingAccounts       []TestingAccount `yaml:"testing_accounts" json:"testing_accounts,omitempty"`
+}
+
+// NoiseProfileLimits maps a scope noise_profile ("off", "quiet", "balanced", "aggressive")
+// to uniform (defaultRate, maxRate) requests-per-second caps across all active tools.
+func NoiseProfileLimits(profile string) (defaultRate int, maxRate int) {
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "off":
+		return 0, 0
+	case "quiet":
+		return 2, 5
+	case "aggressive":
+		return 25, 50
+	default: // "balanced" or unset
+		return 10, 25
+	}
+}
+
+// EffectiveRateLimits returns the uniform (defaultRate, maxRate) caps for this scope config.
+func (c *ScopeConfig) EffectiveRateLimits() (defaultRate int, maxRate int) {
+	if c == nil {
+		return NoiseProfileLimits("balanced")
+	}
+	return NoiseProfileLimits(c.NoiseProfile)
 }
 
 // IsUnrestricted reports whether the scope allows all targets without whitelist

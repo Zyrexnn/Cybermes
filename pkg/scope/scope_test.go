@@ -596,5 +596,33 @@ allow_ips: false
 	}
 }
 
+func TestNoiseProfileLimits(t *testing.T) {
+	cases := []struct {
+		yamlProfile string
+		wantDef     int
+		wantMax     int
+	}{
+		{"off", 0, 0},
+		{"quiet", 2, 5},
+		{"balanced", 10, 25},
+		{"", 10, 25},
+		{"aggressive", 25, 50},
+	}
+	for _, tc := range cases {
+		raw := "targets:\n  - \"example.com\"\n"
+		if tc.yamlProfile != "" {
+			raw += "noise_profile: " + tc.yamlProfile + "\n"
+		}
+		cfg, err := ParseScopeYAML([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseScopeYAML(%q): %v", tc.yamlProfile, err)
+		}
+		gotDef, gotMax := cfg.EffectiveRateLimits()
+		if gotDef != tc.wantDef || gotMax != tc.wantMax {
+			t.Errorf("profile %q: got (%d, %d), want (%d, %d)", tc.yamlProfile, gotDef, gotMax, tc.wantDef, tc.wantMax)
+		}
+	}
+}
+
 
 

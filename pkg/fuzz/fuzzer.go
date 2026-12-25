@@ -141,8 +141,10 @@ func FuzzEndpoints(ctx context.Context, opts FuzzOptions) (*FuzzResult, error) {
 		return nil, fmt.Errorf("invalid target URL: %w", err)
 	}
 
-	if opts.RateLimit <= 0 || opts.RateLimit > 25 {
+	if opts.RateLimit <= 0 {
 		opts.RateLimit = 10
+	} else if opts.RateLimit > 50 {
+		opts.RateLimit = 50
 	}
 	if opts.Timeout <= 0 {
 		opts.Timeout = 30 * time.Second
