@@ -87,7 +87,7 @@ func init() {
 		expr     string
 	}{
 		// AWS
-		{"AWS_ACCESS_KEY", SevCritical, "aws", `\b(AKIA|ASIA)[0-9A-Z]{16}\b`},
+		{"AWS_ACCESS_KEY", SevCritical, "aws", `\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`},
 		{"AWS_SECRET_TYPED", SevCritical, "aws", `(?i)aws[_\-]?secret[_\-]?access[_\-]?key['"\s:=]+([A-Za-z0-9/+=]{40})`},
 		{"AWS_SECRET_LOOSE", SevHigh, "aws", `(?i)aws(.{0,20})?(secret|sk)['"=: ]+([0-9a-z/+=]{40})`},
 
