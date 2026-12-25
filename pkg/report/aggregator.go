@@ -13,6 +13,7 @@ import (
 type CoverageEntry struct {
 	VulnClass    string `json:"vuln_class"`
 	Endpoint     string `json:"endpoint"`
+	Role         string `json:"role,omitempty"`
 	Status       string `json:"status"`
 	Notes        string `json:"notes,omitempty"`
 	EvidencePath string `json:"evidence_path,omitempty"`
@@ -48,8 +49,11 @@ func LoadCoverage(targetDir string) ([]CoverageEntry, error) {
 	return entries, nil
 }
 
-// UpsertCoverage inserts or updates a coverage ledger entry keyed by (vuln_class, endpoint).
+// UpsertCoverage atomically inserts or updates a coverage ledger entry keyed by (vuln_class, endpoint, role).
 func UpsertCoverage(targetDir string, entry CoverageEntry) ([]CoverageEntry, error) {
+	coverageMu.Lock()
+	defer coverageMu.Unlock()
+
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		return nil, err
 	}
@@ -59,6 +63,7 @@ func UpsertCoverage(targetDir string, entry CoverageEntry) ([]CoverageEntry, err
 	}
 	entry.VulnClass = strings.ToLower(strings.TrimSpace(entry.VulnClass))
 	entry.Endpoint = strings.TrimSpace(entry.Endpoint)
+	entry.Role = strings.ToLower(strings.TrimSpace(entry.Role))
 	entry.Status = strings.ToLower(strings.TrimSpace(entry.Status))
 	if entry.UpdatedAt == "" {
 		entry.UpdatedAt = time.Now().Format(time.RFC3339)
@@ -66,7 +71,9 @@ func UpsertCoverage(targetDir string, entry CoverageEntry) ([]CoverageEntry, err
 
 	updated := false
 	for i := range entries {
-		if strings.EqualFold(entries[i].VulnClass, entry.VulnClass) && strings.TrimSpace(entries[i].Endpoint) == entry.Endpoint {
+		if strings.EqualFold(entries[i].VulnClass, entry.VulnClass) &&
+			strings.TrimSpace(entries[i].Endpoint) == entry.Endpoint &&
+			strings.EqualFold(strings.TrimSpace(entries[i].Role), entry.Role) {
 			entries[i] = entry
 			updated = true
 			break
@@ -80,14 +87,17 @@ func UpsertCoverage(targetDir string, entry CoverageEntry) ([]CoverageEntry, err
 		if entries[i].VulnClass != entries[j].VulnClass {
 			return entries[i].VulnClass < entries[j].VulnClass
 		}
-		return entries[i].Endpoint < entries[j].Endpoint
+		if entries[i].Endpoint != entries[j].Endpoint {
+			return entries[i].Endpoint < entries[j].Endpoint
+		}
+		return entries[i].Role < entries[j].Role
 	})
 
 	data, err := json.MarshalIndent(entries, "", "  ")
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(targetDir, "coverage.json"), data, 0644); err != nil {
+	if err := writeFileAtomic(filepath.Join(targetDir, "coverage.json"), data, 0644); err != nil {
 		return nil, err
 	}
 	return entries, nil
@@ -182,7 +192,7 @@ func AggregateTarget(targetDir string) (*SummaryData, error) {
 	metaFile := filepath.Join(targetDir, "metadata.json")
 	metaBytes, err := json.MarshalIndent(summaryData, "", "  ")
 	if err == nil {
-		os.WriteFile(metaFile, metaBytes, 0644)
+		_ = writeFileAtomic(metaFile, metaBytes, 0644)
 	}
 
 	summaryFile := filepath.Join(targetDir, "SUMMARY.md")
@@ -299,7 +309,7 @@ func GenerateSummaryMD(targetDir string, data *SummaryData, customContent string
 	sb.WriteString("\n")
 
 	summaryPath := filepath.Join(targetDir, "SUMMARY.md")
-	return os.WriteFile(summaryPath, []byte(sb.String()), 0644)
+	return writeFileAtomic(summaryPath, []byte(sb.String()), 0644)
 }
 
 func AggregateAll(reportsDir string) ([]*SummaryData, error) {

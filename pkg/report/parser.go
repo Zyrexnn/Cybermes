@@ -15,6 +15,7 @@ var (
 	fmTitleRe         = regexp.MustCompile(`(?m)^title:\s*['"]?(.+?)['"]?$`)
 	fmSeverityRe      = regexp.MustCompile(`(?mi)^severity:\s*['"]?([A-Za-z]+)['"]?$`)
 	fmMethodRe        = regexp.MustCompile(`(?mi)^method:\s*['"]?([A-Za-z]+)['"]?$`)
+	fmVulnClassRe     = regexp.MustCompile(`(?mi)^vuln_class:\s*['"]?([A-Za-z0-9_\-]+)['"]?$`)
 	fmPoELevelRe      = regexp.MustCompile(`(?mi)^poe_level:\s*['"]?(\d+)['"]?$`)
 	fmVerifStatusRe   = regexp.MustCompile(`(?mi)^verification_status:\s*['"]?([A-Za-z0-9_\-]+)['"]?$`)
 	fmArtifactPathRe  = regexp.MustCompile(`(?mi)^artifact_path:\s*['"]?(.+?)['"]?$`)
@@ -53,6 +54,7 @@ type FindingMeta struct {
 	Title               string `json:"title"`
 	Severity            string `json:"severity"`
 	Method              string `json:"method,omitempty"`
+	VulnClass           string `json:"vuln_class,omitempty"`
 	CVSS                string `json:"cvss"`
 	CWE                 string `json:"cwe"`
 	Endpoint            string `json:"endpoint"`
@@ -99,7 +101,7 @@ func ParseFindingFile(filePath string) (*FindingMeta, error) {
 	if err != nil {
 		return nil, err
 	}
-	content := string(data)
+	content := strings.ReplaceAll(string(data), "\r\n", "\n")
 	filename := filepath.Base(filePath)
 
 	var title string
@@ -184,11 +186,14 @@ func ParseFindingFile(filePath string) (*FindingMeta, error) {
 
 	poeLevel := 0
 	verificationStatus := "unverified"
-	var method, artifactPath, artifactSHA256, confidenceRationale, counterevidence string
+	var method, vulnClass, artifactPath, artifactSHA256, confidenceRationale, counterevidence string
 	if len(fmM) > 1 {
 		fmBlock := fmM[1]
 		if m := fmMethodRe.FindStringSubmatch(fmBlock); len(m) > 1 {
 			method = strings.ToUpper(strings.TrimSpace(m[1]))
+		}
+		if m := fmVulnClassRe.FindStringSubmatch(fmBlock); len(m) > 1 {
+			vulnClass = strings.ToLower(strings.TrimSpace(m[1]))
 		}
 		if m := fmPoELevelRe.FindStringSubmatch(fmBlock); len(m) > 1 {
 			if lvl, err := strconv.Atoi(strings.TrimSpace(m[1])); err == nil && lvl >= 0 && lvl <= 4 {
@@ -231,6 +236,7 @@ func ParseFindingFile(filePath string) (*FindingMeta, error) {
 		Title:               title,
 		Severity:            severity,
 		Method:              method,
+		VulnClass:           vulnClass,
 		CVSS:                cvss,
 		CWE:                 cwe,
 		Endpoint:            endpoint,
