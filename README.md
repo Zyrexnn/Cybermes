@@ -13,7 +13,7 @@
 [![Release](https://img.shields.io/badge/Release-v3.5.1-orange.svg)](https://github.com/Zyrexnn/Cybermes/releases)
 [![Go: 1.26+](https://img.shields.io/badge/Go-1.26+-00ADD8.svg?logo=go&logoColor=white)](https://go.dev/)
 [![Python: 3.11+](https://img.shields.io/badge/Python-3.11+-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
-[![MCP Server](https://img.shields.io/badge/MCP-Supported-purple.svg)](docs/MCP_SETUP.md)
+[![MCP Server](https://img.shields.io/badge/MCP-Recommended_(34_Tools)-purple.svg)](docs/MCP_SETUP.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows%20%7C%20Docker-brightgreen.svg)](#installation--setup)
 [![Sponsored by Infistar](https://img.shields.io/badge/Sponsor-Infistar.cc-00D26A.svg?logo=sparkles&logoColor=white)](https://www.infistar.cc/register?aff=C92NALGX&ref_source=link)
@@ -23,7 +23,7 @@
 <p align="center">
   <b>Cybermes</b> is an offensive security assistant and automation framework designed for authorized bug bounty hunting, reconnaissance, vulnerability research, and structured reporting.
   <br>
-  It combines native Go performance utilities, 200+ modular offensive security playbooks, token-optimized streaming pipelines, and full Model Context Protocol (MCP) support for AI coding environments.
+  <b>Recommended for AI agents:</b> connect via the native Go <b>MCP Server (<code>cybermes-mcp</code>)</b> with 34 security tools, HMAC-signed provenance, DNS-pinned scope enforcement, 200+ playbooks, and offline knowledge retrieval.
 </p>
 
 [Installation](#installation--setup) • [Architecture](#architecture--operational-pipeline) • [Why Cybermes?](#why-cybermes) • [Features](#core-features) • [Workspace Structure](#target-workspace--deliverables) • [Toolchain](#toolchain) • [Documentation](docs/) • [Sponsors & Donate](#-support-sponsorship--donations)
@@ -71,11 +71,11 @@ TBZ6G2xierYzt4YqZQSMpF1ynXczjeSipH
 
 ## Installation & Setup
 
-Cybermes can be used directly through your AI assistant via **Model Context Protocol (MCP)** or executed as a **standalone CLI / pipeline**.
+> **Recommended for AI Agents:** Use **Cybermes MCP Server (`cybermes-mcp`)** instead of the standalone CLI harness. MCP gives your AI agent **34 structured native Go tools** with full security guardrails built in (fail-closed `scope.yaml`, DNS pinning & SSRF never-list via `httpguard`, HMAC-signed artifact provenance, server-computed PoE 0–4 differentials, `os.OpenRoot` confinement, and persistent request budgets).
 
-### 1. MCP Server Installation (Recommended for AI Workflows)
+### 1. Cybermes MCP Server (Recommended for AI Agents)
 
-Cybermes includes a high-performance native Go MCP server (`cybermes-mcp`) that exposes 10+ security tools and context providers directly to AI coding environments (**Google Antigravity / Gemini**, **Kilo Code**, **Cursor**, **Claude Desktop**, **Windsurf**, **Cline**, **Roo Code**, **OpenCode**, **Claude Code CLI**, **Continue.dev**, **Zed**, **Hermes**, and **Codex**).
+Cybermes includes a high-performance native Go MCP server (`cybermes-mcp`) that exposes **34 security tools**, resources, and prompts directly to AI coding environments (**Google Antigravity / Gemini**, **Kilo Code**, **Cursor**, **Claude Desktop**, **Windsurf**, **Cline**, **Roo Code**, **OpenCode**, **Claude Code CLI**, **Continue.dev**, **Zed**, **Hermes**, and **Codex**).
 
 #### Universal Auto-Installer (1-Click)
 ```bash
@@ -119,9 +119,9 @@ To manually register the MCP server in your client configuration (`mcpServers` s
 
 ---
 
-### 2. Standalone CLI Installation
+### 2. Standalone CLI Installation (Optional — Terminal / CI Only)
 
-If you plan to run Cybermes directly from the terminal or in headless CI/CD pipelines:
+If you prefer running Cybermes directly from the terminal or in headless CI/CD pipelines rather than through an AI agent MCP client (note: external network binaries run via `scripts/guard_exec.sh` for scope enforcement):
 
 #### Windows (Native PowerShell)
 ```powershell
@@ -192,13 +192,48 @@ docker compose exec cybermes cybermes "Assess https://example.com"
 
 ## Architecture & Operational Pipeline
 
-Cybermes provides two distinct operational workflows tailored to different execution environments:
-1. **Autonomous Hermes CLI Workflow**: Fully autonomous terminal/headless execution where the local Hermes engine reasons, spawns subprocesses, filters streaming outputs via `smart_pipe`, and executes validation loops directly on the OS.
-2. **Model Context Protocol (MCP) Server Workflow**: Client-Server architecture exposing 10+ high-performance native Go tools and 200+ security SOPs over JSON-RPC 2.0 stdio to external AI coding assistants and IDEs (Gemini/Antigravity, Claude Desktop, Cursor, Windsurf, Cline, Roo Code).
+Cybermes supports two workflows; **MCP is the recommended primary path for AI agents**:
+1. **Model Context Protocol (MCP) Server Workflow *(Recommended for AI Agents)***: Native Go JSON-RPC 2.0 server (`cybermes-mcp`) exposing **34 guarded tools** and 200+ security SOPs directly to external AI coding assistants and IDEs (Gemini/Antigravity, Claude Desktop, Cursor, Windsurf, Cline, Roo Code, Kilo Code, Codex).
+2. **Standalone Hermes CLI Workflow *(Optional)***: Local terminal/headless execution where the Hermes engine runs shell commands (guarded via `scripts/guard_exec.sh`) and filters outputs through `smart_pipe`.
 
-### 1. 🤖 Autonomous Hermes CLI Workflow
+### 1. 🔌 Cybermes MCP Server Workflow *(Recommended)*
 
-The standalone CLI mode utilizes the built-in **Hermes Agent** engine (`hermes.exe` / `cybermes`) as an autonomous reasoning brain. The operator provides a target prompt, and Hermes autonomously maps the attack surface, invokes CLI binaries, filters outputs through `smart_pipe` to prevent LLM context saturation, verifies hypotheses with standalone PoC scripts, and produces executive reports.
+In the MCP workflow, **Cybermes operates as a native JSON-RPC 2.0 server (`cybermes-mcp`)** providing 34 specialized security tools, prompts, and context providers directly to external AI assistants and IDEs. The host AI model acts as the reasoning engine while Cybermes enforces fail-closed scope, DNS pinning, HMAC artifact provenance, local knowledge lookups, and PoE-gated reporting.
+
+<div align="center">
+  <img src="assets/cybermes_mcp_workflow.jpeg" alt="Cybermes MCP Server Workflow" width="85%" style="max-width: 800px; border-radius: 8px; margin: 12px 0; border: 1px solid #30363d;">
+</div>
+
+#### MCP Protocol Execution Flow:
+
+```mermaid
+flowchart LR
+    Client([AI Agent / IDE]) <-->|JSON-RPC 2.0 stdio| MCP[Cybermes MCP: cybermes-mcp]
+    
+    subgraph Tools["34 Guarded Native Capabilities"]
+        direction TB
+        T1[Scope & httpguard Transport]
+        T2[Recon, Fuzz, API Ingest & OOB]
+        T3[200+ SOPs & Offline Knowledge]
+        T4[Provenance, Verify, Compare & Reports]
+    end
+
+    MCP <--> Tools
+    Tools --> Out[(recon/ & reports/SLUG/ Deliverables)]
+```
+
+#### MCP Tooling & Interaction Lifecycle:
+1. **Handshake & Discovery**: AI Client starts `cybermes-mcp` via stdio and discovers all 34 annotated tools, schemas, and resource templates.
+2. **Environment & Scope Assessment**: The AI invokes `cybermes_validate_scope` and `cybermes_check_environment` to inspect fail-closed target authorization and tool readiness.
+3. **Guarded Recon, Fuzzing & API Ingestion**: AI executes `cybermes_recon_crawl`, `cybermes_http_probe`, `cybermes_http_request`, `cybermes_fuzz_endpoints`, `cybermes_ingest_api`, or `cybermes_scan_secrets`. Every capture is stored at `0600` with an HMAC-SHA256 provenance manifest.
+4. **On-Demand Playbook & Knowledge Lookup**: The AI calls `cybermes_search_knowledge`, `cybermes_get_doc`, and `cybermes_get_skill` to retrieve targeted SOPs and payloads offline.
+5. **Verified Findings, Frontier & Export**: Findings `>= medium` pass `cybermes_verify_evidence` + server-computed `cybermes_compare` (PoE 0–4) before `cybermes_record_finding`, tracked by `cybermes_coverage_frontier` / `cybermes_retest_finding`, aggregated via `cybermes_aggregate_report`, and bundled via `cybermes_verify_export`.
+
+---
+
+### 2. 🤖 Standalone Hermes CLI Workflow *(Optional)*
+
+For headless terminal or CI usage without an external MCP client, the standalone CLI mode utilizes **Hermes Agent** (`hermes.exe` / `cybermes`) to invoke CLI binaries and filter outputs through `smart_pipe`. Use `scripts/guard_exec.sh` so CLI network calls enforce the same `scope.yaml`, DNS never-list, and audit log checks as MCP.
 
 <div align="center">
   <img src="assets/cybermes_hermes_workflow.jpeg" alt="Cybermes Hermes CLI Workflow" width="85%" style="max-width: 800px; border-radius: 8px; margin: 12px 0; border: 1px solid #30363d;">
@@ -211,7 +246,7 @@ flowchart LR
     subgraph P1["1. Scope & Recon"]
         direction TB
         A([CLI Input]) --> B[Hermes Agent]
-        B --> C[Recon Tools]
+        B --> C[guard_exec.sh + Recon Tools]
         C --> D[smart_pipe Filter]
     end
 
@@ -231,61 +266,19 @@ flowchart LR
     P1 ==> P2 ==> P3
 ```
 
-#### Hermes Pipeline Stages:
-1. **Target Ingestion & Scope Validation**: Operator issues a single CLI prompt. Hermes resolves domain boundaries and initializes target workspace directories (`recon/<TARGET_SLUG>/` and `reports/<TARGET_SLUG>/`).
-2. **Autonomous Toolchain Orchestration**: Hermes spawns external reconnaissance tools (`subfinder`, `httpx`, `katana`, `ffuf`) in sequence.
-3. **High-Speed Stream Filtering (`smart_pipe`)**: Raw outputs are archived to disk in `recon/` while `smart_pipe` streams only relevant endpoints, HTTP status codes, and leaked secrets into Hermes' context window.
-4. **Hypothesis & Skill Retrieval**: Hermes queries the offline database (`search_knowledge`) and loads relevant offensive playbooks from `skills/`.
-5. **Deterministic PoC Validation Gate**: Hermes writes and executes a non-destructive script (`pocs/poc_<vuln>.py`), capturing raw HTTP request/response evidence.
-6. **Report Compilation**: Calls native Go `aggregate_reports` and `generate_pdf.py` to compile `SUMMARY.md`, `metadata.json`, interactive `report.html`, and `REPORT_<target>.pdf`.
-
 ---
 
-### 2. 🔌 Cybermes MCP Server Workflow
+### 3. ⚖️ Cybermes MCP *(Recommended)* vs. Hermes CLI Comparison
 
-In the MCP workflow, **Cybermes operates as a native JSON-RPC 2.0 server (`cybermes-mcp`)** providing specialized security tools, prompts, and context providers directly to external AI assistants and IDEs (Cursor, Antigravity / Gemini, Claude, Windsurf, VS Code / Cline). The external model acts as the reasoning engine while Cybermes handles high-speed tool execution, local knowledge lookups, and reporting.
-
-<div align="center">
-  <img src="assets/cybermes_mcp_workflow.jpeg" alt="Cybermes MCP Server Workflow" width="85%" style="max-width: 800px; border-radius: 8px; margin: 12px 0; border: 1px solid #30363d;">
-</div>
-
-#### MCP Protocol Execution Flow:
-
-```mermaid
-flowchart LR
-    Client([AI Editor / IDE]) <-->|JSON-RPC 2.0 stdio| MCP[Cybermes MCP: cybermes-mcp]
-    
-    subgraph Tools["Modular Capabilities"]
-        direction TB
-        T1[Recon & Probing]
-        T2[200+ SOPs & Knowledge]
-        T3[Secrets & Nuclei Scan]
-        T4[Findings & Evidence]
-    end
-
-    MCP <--> Tools
-    Tools --> Out[(reports/SLUG/ Deliverables)]
-```
-
-#### MCP Tooling & Interaction Lifecycle:
-1. **Handshake & Discovery**: AI Client starts `cybermes-mcp` via stdio and discovers exposed tools, schemas, and resource templates.
-2. **Environment & Scope Assessment**: The AI invokes `cybermes_validate_scope` and `cybermes_check_environment` to inspect target authorization and system tool health.
-3. **Structured Recon & Secret Mining**: AI executes `cybermes_recon_crawl`, `cybermes_http_probe`, or `cybermes_scan_secrets`. The MCP server executes compiled routines and returns clean, structured JSON results without context bloat.
-4. **On-Demand Playbook & Exploit Lookup**: When a vulnerability vector is identified, the AI calls `cybermes_search_knowledge` and `cybermes_get_skill` to retrieve targeted exploitation steps in sub-50ms.
-5. **Deterministic Evidence Recording & Aggregation**: AI logs verified findings with `cybermes_record_finding` / `cybermes_record_evidence` and compiles target deliverables via `cybermes_aggregate_report`.
-
----
-
-### 3. ⚖️ Hermes CLI vs. Cybermes MCP Comparison
-
-| Feature / Dimension | 🤖 Hermes CLI Workflow | 🔌 Cybermes MCP Workflow |
+| Feature / Dimension | 🔌 Cybermes MCP *(Recommended)* | 🤖 Hermes CLI *(Optional)* |
 | :--- | :--- | :--- |
-| **Primary Interface** | Terminal / PowerShell / Docker CLI | AI Coding Editors / IDEs / Web Chat (JSON-RPC) |
-| **Reasoning Engine** | Built-in Hermes Autonomous Agent (`hermes.exe`) | Host AI Client (Gemini, Claude 3.7, GPT-4o, etc.) |
-| **Execution Model** | Autonomous sub-process loop from CLI prompt | Modular Tool & Context calls requested by the AI |
-| **Token Optimization** | OS pipe streaming via Go `smart_pipe` | Native JSON-RPC schema with compact response filters |
-| **Knowledge Access** | CLI binary execution (`search_knowledge`) | In-memory MCP tools (`cybermes_search_knowledge`, `cybermes_get_skill`) |
-| **Deliverables Output** | Direct filesystem generation in `reports/<TARGET_SLUG>/` | Programmatic management via `cybermes_aggregate_report` |
+| **Primary Interface** | AI Coding Editors / IDEs / Agents (JSON-RPC 2.0) | Terminal / PowerShell / Docker CLI |
+| **Reasoning Engine** | Host AI Agent (Gemini, Claude, GPT, Codex, etc.) | Built-in Hermes Autonomous Agent |
+| **Security Guardrails** | Built-in `httpguard` (DNS pinning, never-list, budget, rate) | External wrapper (`scripts/guard_exec.sh`) |
+| **Evidence Integrity** | HMAC-SHA256 provenance manifests + server-computed PoE 0–4 | Manual PoC scripts & raw HTTP traces |
+| **Token Optimization** | Structured JSON schemas + `cybermes_read_artifact` pagination | OS pipe streaming via Go `smart_pipe` |
+| **Tool Count** | **34 native annotated MCP tools** | Shell binaries + `search_knowledge` / `aggregate_reports` |
+| **Best For** | **All AI agent & IDE-assisted assessments** | Headless terminal/CI scripts without an MCP host |
 
 ---
 
@@ -293,9 +286,9 @@ flowchart LR
 
 | Challenge | Traditional Approach | Cybermes Solution |
 | :--- | :--- | :--- |
-| **AI Assistant Integration** | Manual copy-pasting of terminal outputs or fragile custom wrappers. | **Native Go MCP Server (`cybermes-mcp`)**: Standardized JSON-RPC 2.0 integration exposing 10+ security tools directly to AI clients. |
+| **AI Assistant Integration** | Manual copy-pasting of terminal outputs or fragile custom wrappers. | **Native Go MCP Server (`cybermes-mcp`, recommended)**: Standardized JSON-RPC 2.0 integration exposing **34 guarded security tools** directly to AI agents. |
 | **LLM Token & Context Noise** | Fuzzer/crawler outputs flood context with thousands of lines of 404s and static assets. | **High-Speed Stream Filter (`smart_pipe`)**: Pure Go filter that archives raw logs to disk while streaming only high-signal endpoints, status codes, and secrets. |
-| **Exploit Verification** | Speculative or pattern-matched alerts without reproducible verification. | **Zero-False-Positive PoC Gate**: Requires standalone, non-destructive Python scripts (`pocs/poc_<name>.py`) and raw HTTP traces before logging findings. |
+| **Exploit Verification** | Speculative or pattern-matched alerts without reproducible verification. | **Provenanced PoE 0–4 Gate**: Requires HMAC-SHA256 signed captures under `recon/` and server-computed `cybermes_compare` differentials before recording `>= medium` findings. |
 | **Payload & Methodology Retrieval** | Manually searching external wikis, repositories, and cheat sheets online. | **Sub-50ms Local Knowledge Base (`search_knowledge`)**: Instant offline query engine across 200+ SOP playbooks, PayloadsAllTheThings, and HackTricks datasets. |
 | **Structured Deliverables** | Unorganized text dumps requiring tedious manual report compilation. | **Multi-Format Report Aggregator**: Automated generation of `SUMMARY.md`, `metadata.json`, standalone interactive HTML, and print-ready `REPORT_<target>.pdf`. |
 | **OS & Environment Portability** | Most offensive tools assume Kali/Linux, complicating Windows setups. | **Native Multi-Platform Support**: Automated native installers for Windows (PowerShell), Linux, macOS, and Docker with a built-in health check and repair tool (`doctor.py`). |
@@ -305,7 +298,7 @@ flowchart LR
 ## Core Features
 
 - **Native Go Toolchain**: Zero-overhead compiled utilities for output stream filtering (`smart_pipe`), credential scanning (`secret_scan`), offline knowledge retrieval (`search_knowledge`), and report aggregation (`aggregate_reports`).
-- **Model Context Protocol (MCP)**: Native Go MCP server (`cybermes-mcp`) exposing security tools and context providers to AI assistants like Claude Desktop, Cursor, Windsurf, and VS Code / Cline.
+- **Model Context Protocol (MCP) *(Recommended)***: Native Go MCP server (`cybermes-mcp`) exposing **34 annotated security tools** (with HMAC provenance, DNS-pinned `httpguard`, coverage frontier, retest, race test, JWT inspect, IDOR matrix, and ZIP export verification) to AI agents.
 - **200+ Offensive Playbooks**: Standard operating procedures in `skills/` covering API security (IDOR/BOLA, JWT, BPLA), web vulnerabilities (SSRF, XSS, SQLi, Race Conditions), and cloud misconfigurations.
 - **Integrated Reconnaissance**: Pre-configured pipelines for `subfinder`, `httpx`, `katana`, `ffuf`, `nuclei`, and `sqlmap`.
 - **Target Workspace Isolation**: Strict target-scoped evidence tracking, preventing context contamination across engagements.
