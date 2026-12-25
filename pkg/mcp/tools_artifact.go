@@ -101,6 +101,9 @@ func (s *Server) handleReadArtifact(ctx context.Context, request mcp.CallToolReq
 	if fi.IsDir() {
 		return mcp.NewToolResultError("Artifact path points to a directory; provide a file path"), nil
 	}
+	if !fi.Mode().IsRegular() {
+		return mcp.NewToolResultError("Artifact path must point to a regular file"), nil
+	}
 
 	f, err := os.Open(absPath)
 	if err != nil {

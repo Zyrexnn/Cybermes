@@ -3,13 +3,88 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"cybermes/pkg/scope"
 	"github.com/mark3labs/mcp-go/mcp"
 )
+
+var (
+	rawFilenameSeq atomic.Uint64
+	scopeAuditMu   sync.Mutex
+)
+
+func redactTargetForAudit(raw string) string {
+	s := strings.TrimSpace(raw)
+	if u, err := url.Parse(s); err == nil && u.Scheme != "" && u.Host != "" {
+		u.User = nil
+		u.RawQuery = ""
+		u.Fragment = ""
+		return u.String()
+	}
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	if atIdx := strings.Index(s, "@"); atIdx >= 0 {
+		s = s[atIdx+1:]
+	}
+	return s
+}
+
+func (s *Server) appendScopeAudit(targetSlug, target string, allowed bool, rule, reason string) {
+	slug := sanitizeSlug(targetSlug)
+	if slug == "" || s.cfg.RootDir == "" {
+		return
+	}
+	reportsDir := s.cfg.ReportsDir
+	if reportsDir == "" {
+		reportsDir = filepath.Join(s.cfg.RootDir, "reports")
+	}
+	auditPath := filepath.Join(reportsDir, slug, "scope_audit.log")
+	if !isSafeSubpath(reportsDir, auditPath) {
+		return
+	}
+
+	decision := "BLOCKED"
+	if allowed {
+		decision = "ALLOWED"
+	}
+	safeTarget := redactTargetForAudit(target)
+	safeRule := strings.ReplaceAll(strings.ReplaceAll(rule, "\n", " "), "\r", " ")
+	safeReason := strings.ReplaceAll(strings.ReplaceAll(reason, "\n", " "), "\r", " ")
+	if target != "" && safeTarget != target {
+		safeReason = strings.ReplaceAll(safeReason, target, safeTarget)
+	}
+	line := fmt.Sprintf("%s | %s | target=%s | rule=%s | reason=%s\n",
+		time.Now().UTC().Format(time.RFC3339), decision, safeTarget, safeRule, safeReason)
+
+	scopeAuditMu.Lock()
+	defer scopeAuditMu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(auditPath), 0755); err != nil {
+		return
+	}
+	f, err := os.OpenFile(auditPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		return
+	}
+	_, _ = f.WriteString(line)
+	_ = f.Close()
+}
+
+func uniqueRawFilename(prefix, ext string) string {
+	seq := rawFilenameSeq.Add(1)
+	ext = strings.TrimPrefix(strings.TrimSpace(ext), ".")
+	if ext == "" {
+		ext = "txt"
+	}
+	return fmt.Sprintf("%s_%d_%d.%s", prefix, time.Now().UnixNano(), seq, ext)
+}
 
 func sanitizeSlug(input string) string {
 	return scope.SanitizeSlug(input)
@@ -23,19 +98,27 @@ func (s *Server) resolveSlug(explicitSlug, defaultInput string) string {
 	return sanitizeSlug(defaultInput)
 }
 
-func (s *Server) enforceScope(target, targetSlug string) *mcp.CallToolResult {
+func (s *Server) loadAndEnforceScope(target, targetSlug string) (*scope.ScopeConfig, *mcp.CallToolResult) {
 	cfg, _, err := scope.FindScopeConfig(s.cfg.RootDir, targetSlug)
 	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("Scope Guard Error: failed to load scope config: %v", err))
+		s.appendScopeAudit(targetSlug, target, false, "scope_load_error", err.Error())
+		return nil, mcp.NewToolResultError(fmt.Sprintf("Scope Guard Error: failed to load scope config: %v", err))
 	}
 	if cfg == nil {
-		return mcp.NewToolResultError("Scope Guard Error: no scope config loaded")
+		s.appendScopeAudit(targetSlug, target, false, "no_scope_config", "no scope config loaded")
+		return nil, mcp.NewToolResultError("Scope Guard Error: no scope config loaded")
 	}
 	val := scope.ValidateTarget(target, cfg)
+	s.appendScopeAudit(targetSlug, target, val.Allowed, val.MatchedBy, val.Reason)
 	if !val.Allowed {
-		return mcp.NewToolResultError(fmt.Sprintf("Scope Guard Violation: %s", val.Reason))
+		return nil, mcp.NewToolResultError(fmt.Sprintf("Scope Guard Violation: %s", val.Reason))
 	}
-	return nil
+	return cfg, nil
+}
+
+func (s *Server) enforceScope(target, targetSlug string) *mcp.CallToolResult {
+	_, errRes := s.loadAndEnforceScope(target, targetSlug)
+	return errRes
 }
 
 func normalizeRateLimit(requested, defaultVal, maxVal int) int {

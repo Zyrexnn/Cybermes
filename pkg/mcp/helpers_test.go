@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -236,6 +238,69 @@ func TestNormalizeRateLimit(t *testing.T) {
 	}
 	if got := normalizeRateLimit(200, 10, 25); got != 25 {
 		t.Errorf("expected clamp to max 25, got %d", got)
+	}
+}
+
+func TestUniqueRawFilename_NoCollision(t *testing.T) {
+	const total = 1000
+	results := make(chan string, total)
+	var wg sync.WaitGroup
+	for i := 0; i < total; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results <- uniqueRawFilename("http", "txt")
+		}()
+	}
+	wg.Wait()
+	close(results)
+
+	seen := make(map[string]struct{}, total)
+	for name := range results {
+		if _, exists := seen[name]; exists {
+			t.Fatalf("duplicate raw filename generated: %s", name)
+		}
+		seen[name] = struct{}{}
+	}
+	if len(seen) != total {
+		t.Errorf("expected %d unique filenames, got %d", total, len(seen))
+	}
+}
+
+func TestScopeAuditLog_AppendsDecisionsWithoutCredentials(t *testing.T) {
+	tmpDir := t.TempDir()
+	slug := "audit_acme"
+	targetDir := filepath.Join(tmpDir, "reports", slug)
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	scopeYAML := "in_scope:\n  - \"*.acme.local\"\nout_of_scope:\n  - \"*/logout\"\n"
+	if err := os.WriteFile(filepath.Join(targetDir, "scope.yaml"), []byte(scopeYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{cfg: Config{RootDir: tmpDir, ReportsDir: filepath.Join(tmpDir, "reports")}}
+
+	// Allowed URL containing credentials/query token -> must log ALLOWED without leaking credentials
+	if _, errRes := s.loadAndEnforceScope("https://user:supersecret@api.acme.local/v1/items?token=secret_tok_999", slug); errRes != nil {
+		t.Fatalf("expected allowed target, got error: %v", errRes)
+	}
+	// Blocked URL -> must log BLOCKED
+	if _, errRes := s.loadAndEnforceScope("https://api.acme.local/logout", slug); errRes == nil {
+		t.Fatalf("expected /logout to be blocked")
+	}
+
+	auditPath := filepath.Join(targetDir, "scope_audit.log")
+	data, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatalf("expected scope_audit.log to be written: %v", err)
+	}
+	logText := string(data)
+	if !strings.Contains(logText, "ALLOWED") || !strings.Contains(logText, "BLOCKED") {
+		t.Errorf("expected both ALLOWED and BLOCKED lines in scope_audit.log, got:\n%s", logText)
+	}
+	if strings.Contains(logText, "supersecret") || strings.Contains(logText, "secret_tok_999") {
+		t.Errorf("scope_audit.log leaked credentials or query token:\n%s", logText)
 	}
 }
 
