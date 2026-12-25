@@ -1,6 +1,7 @@
 package scope
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -109,6 +110,7 @@ type ScopeConfig struct {
 	MaxRequests           int              `yaml:"max_requests" json:"max_requests"`
 	NoiseProfile          string           `yaml:"noise_profile" json:"noise_profile,omitempty"`
 	Restricted            map[string]bool  `yaml:"restricted" json:"restricted,omitempty"`
+	Allowed               map[string]bool  `yaml:"allowed" json:"allowed,omitempty"`
 	TestingAccounts       []TestingAccount `yaml:"testing_accounts" json:"testing_accounts,omitempty"`
 }
 
@@ -594,4 +596,272 @@ func matchesRule(scheme, host, port, path, rawTarget, rule string) bool {
 	}
 
 	return false
+}
+
+// Resolver abstracts DNS IP resolution for deterministic testing and DNS pinning.
+type Resolver interface {
+	LookupIP(ctx context.Context, network, host string) ([]net.IP, error)
+}
+
+// ResolvedTarget holds the result of validating a target URL/host plus its resolved IPs.
+type ResolvedTarget struct {
+	Host    string   `json:"host"`
+	IPs     []net.IP `json:"ips,omitempty"`
+	Allowed bool     `json:"allowed"`
+	Rule    string   `json:"rule,omitempty"`
+	Reason  string   `json:"reason"`
+}
+
+var neverListCIDRs []*net.IPNet
+var (
+	nat64Prefix       *net.IPNet
+	nat64LocalPrefix  *net.IPNet
+	sixToFourPrefix   *net.IPNet
+	teredoPrefix      *net.IPNet
+	v4CompatPrefix    *net.IPNet
+)
+
+func init() {
+	rawCIDRs := []string{
+		"0.0.0.0/8",          // unspecified
+		"10.0.0.0/8",         // RFC1918
+		"100.64.0.0/10",      // CGNAT (includes Alibaba metadata 100.100.100.200)
+		"127.0.0.0/8",        // IPv4 loopback
+		"168.63.129.16/32",   // Azure wireserver / metadata
+		"169.254.0.0/16",     // IPv4 link-local & AWS/GCP/Azure IMDS (169.254.169.254)
+		"172.16.0.0/12",      // RFC1918
+		"192.168.0.0/16",     // RFC1918
+		"224.0.0.0/4",        // IPv4 multicast
+		"240.0.0.0/4",        // IPv4 reserved
+		"::/128",             // IPv6 unspecified
+		"::1/128",            // IPv6 loopback
+		"fc00::/7",           // IPv6 ULA
+		"fe80::/10",          // IPv6 link-local
+		"ff00::/8",           // IPv6 multicast
+	}
+	for _, c := range rawCIDRs {
+		_, ipNet, err := net.ParseCIDR(c)
+		if err == nil {
+			neverListCIDRs = append(neverListCIDRs, ipNet)
+		}
+	}
+	_, nat64Prefix, _ = net.ParseCIDR("64:ff9b::/96")
+	_, nat64LocalPrefix, _ = net.ParseCIDR("64:ff9b:1::/48")
+	_, sixToFourPrefix, _ = net.ParseCIDR("2002::/16")
+	_, teredoPrefix, _ = net.ParseCIDR("2001::/32")
+	_, v4CompatPrefix, _ = net.ParseCIDR("::/96")
+}
+
+func isIPv4NeverList(v4 net.IP) bool {
+	if v4 == nil {
+		return true
+	}
+	for _, cidr := range neverListCIDRs {
+		if cidr.Contains(v4) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsNeverListIP reports whether ip falls into loopback, RFC1918, link-local,
+// CGNAT, cloud metadata, multicast, reserved, or IPv6 transition/embedded forbidden IPv4 ranges
+// (NAT64 64:ff9b::/96 & 64:ff9b:1::/48, 6to4 2002::/16, Teredo 2001::/32, deprecated ::/96).
+func IsNeverListIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return isIPv4NeverList(v4)
+	}
+	for _, cidr := range neverListCIDRs {
+		if cidr.Contains(ip) {
+			return true
+		}
+	}
+	ip16 := ip.To16()
+	if ip16 == nil {
+		return true
+	}
+	// Well-known NAT64 (64:ff9b::/96) and local-use NAT64 (64:ff9b:1::/48)
+	if (nat64Prefix != nil && nat64Prefix.Contains(ip16)) || (nat64LocalPrefix != nil && nat64LocalPrefix.Contains(ip16)) {
+		return isIPv4NeverList(net.IPv4(ip16[12], ip16[13], ip16[14], ip16[15]))
+	}
+	// 6to4 (2002::/16): embedded IPv4 in bytes 2..5
+	if sixToFourPrefix != nil && sixToFourPrefix.Contains(ip16) {
+		return isIPv4NeverList(net.IPv4(ip16[2], ip16[3], ip16[4], ip16[5]))
+	}
+	// Teredo (2001::/32): bitwise-inverted embedded IPv4 in bytes 12..15
+	if teredoPrefix != nil && teredoPrefix.Contains(ip16) {
+		return isIPv4NeverList(net.IPv4(^ip16[12], ^ip16[13], ^ip16[14], ^ip16[15]))
+	}
+	// Deprecated IPv4-compatible IPv6 (::/96, excluding ::/128 and ::1/128 already matched above)
+	if v4CompatPrefix != nil && v4CompatPrefix.Contains(ip16) {
+		return isIPv4NeverList(net.IPv4(ip16[12], ip16[13], ip16[14], ip16[15]))
+	}
+	return false
+}
+
+// isIPExplicitlyAllowlisted returns true ONLY when cfg explicitly names this IP,
+// a matching CIDR, or localhost in EffectiveInScope (wildcards "*" and dynamic_target_override do NOT qualify).
+func isIPExplicitlyAllowlisted(ip net.IP, host string, cfg *ScopeConfig) bool {
+	if cfg == nil || ip == nil {
+		return false
+	}
+	if cfg.AllowIPs != nil && !*cfg.AllowIPs {
+		return false
+	}
+	for _, rule := range cfg.EffectiveInScope() {
+		r := strings.ToLower(strings.TrimSpace(rule))
+		if r == "" || r == "*" {
+			continue
+		}
+		if strings.Contains(r, "://") {
+			if _, rHost, _, _, err := NormalizeTarget(r); err == nil {
+				r = rHost
+			}
+		} else if h, _, err := net.SplitHostPort(r); err == nil {
+			r = h
+		}
+		if r == "localhost" && ip.IsLoopback() && strings.EqualFold(host, "localhost") {
+			return true
+		}
+		if strings.Contains(r, "/") {
+			if _, ipNet, err := net.ParseCIDR(r); err == nil && ipNet.Contains(ip) {
+				return true
+			}
+		}
+		if parsed := net.ParseIP(r); parsed != nil && parsed.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckActionPolicy enforces scope.yaml `restricted:` and `allowed:` policies for a given HTTP method and action category.
+func CheckActionPolicy(cfg *ScopeConfig, method, action string) (bool, string) {
+	if cfg == nil {
+		return true, ""
+	}
+	m := strings.ToUpper(strings.TrimSpace(method))
+	act := strings.ToLower(strings.TrimSpace(action))
+
+	if cfg.Restricted != nil {
+		if cfg.Restricted["destructive_actions"] && (m == "DELETE" || act == "destructive" || act == "delete") {
+			return false, "action blocked by scope policy: restricted.destructive_actions is enabled (DELETE/destructive operations prohibited)"
+		}
+		if cfg.Restricted["denial_of_service"] && (act == "dos" || act == "denial_of_service" || act == "flood") {
+			return false, "action blocked by scope policy: restricted.denial_of_service is enabled"
+		}
+		if cfg.Restricted["mass_targeting"] && (act == "mass_targeting" || act == "mass_scan") {
+			return false, "action blocked by scope policy: restricted.mass_targeting is enabled"
+		}
+		if act != "" && cfg.Restricted[act] {
+			return false, fmt.Sprintf("action '%s' blocked by scope policy: restricted.%s is enabled", act, act)
+		}
+	}
+
+	if cfg.Allowed != nil && act != "" {
+		if permitted, exists := cfg.Allowed[act]; exists && !permitted {
+			return false, fmt.Sprintf("action '%s' blocked by scope policy: allowed.%s is false", act, act)
+		}
+	}
+
+	return true, ""
+}
+
+// ValidateRequest validates both target scope rules AND restricted/allowed action policies.
+func ValidateRequest(rawTarget, method, action string, cfg *ScopeConfig) ValidationResult {
+	res := ValidateTarget(rawTarget, cfg)
+	if !res.Allowed {
+		return res
+	}
+	if ok, reason := CheckActionPolicy(cfg, method, action); !ok {
+		res.Allowed = false
+		res.MatchedBy = "policy"
+		res.Reason = reason
+	}
+	return res
+}
+
+// ResolveAndValidate evaluates scope rules, resolves DNS once via resolver (default net.DefaultResolver),
+// checks every resolved IP against out_of_scope and the SSRF never-list, and returns pinned IPs.
+func ResolveAndValidate(ctx context.Context, rawTarget string, cfg *ScopeConfig, resolver Resolver) ResolvedTarget {
+	val := ValidateTarget(rawTarget, cfg)
+	if !val.Allowed {
+		return ResolvedTarget{
+			Host:    val.Host,
+			Allowed: false,
+			Rule:    val.MatchedBy,
+			Reason:  val.Reason,
+		}
+	}
+	host := val.Host
+	if host == "" {
+		return ResolvedTarget{Allowed: false, Reason: "empty host"}
+	}
+
+	var ips []net.IP
+	if parsedIP := net.ParseIP(host); parsedIP != nil {
+		ips = []net.IP{parsedIP}
+	} else {
+		if resolver == nil {
+			resolver = net.DefaultResolver
+		}
+		resolved, err := resolver.LookupIP(ctx, "ip", host)
+		if err != nil {
+			return ResolvedTarget{
+				Host:    host,
+				Allowed: false,
+				Rule:    "dns_lookup_error",
+				Reason:  fmt.Sprintf("DNS resolution failed for '%s': %v", host, err),
+			}
+		}
+		if len(resolved) == 0 {
+			return ResolvedTarget{
+				Host:    host,
+				Allowed: false,
+				Rule:    "dns_no_records",
+				Reason:  fmt.Sprintf("DNS resolution returned no IPs for '%s'", host),
+			}
+		}
+		ips = resolved
+	}
+
+	// Validate every resolved IP against out_of_scope and never-list CIDRs
+	for _, ip := range ips {
+		ipStr := ip.String()
+		if cfg != nil {
+			for _, outRule := range cfg.OutOfScope {
+				outRule = strings.TrimSpace(outRule)
+				if outRule == "" {
+					continue
+				}
+				if matchesRule("http", ipStr, "", "/", ipStr, outRule) {
+					return ResolvedTarget{
+						Host:    host,
+						Allowed: false,
+						Rule:    "out_of_scope_ip: " + outRule,
+						Reason:  fmt.Sprintf("Resolved IP %s for host '%s' matches out_of_scope rule '%s'", ipStr, host, outRule),
+					}
+				}
+			}
+		}
+		if IsNeverListIP(ip) && !isIPExplicitlyAllowlisted(ip, host, cfg) {
+			return ResolvedTarget{
+				Host:    host,
+				Allowed: false,
+				Rule:    "never_list_ip",
+				Reason:  fmt.Sprintf("Resolved IP %s for host '%s' is blocked by SSRF never-list (loopback/private/metadata/reserved)", ipStr, host),
+			}
+		}
+	}
+
+	return ResolvedTarget{
+		Host:    host,
+		IPs:     ips,
+		Allowed: true,
+		Rule:    val.MatchedBy,
+		Reason:  val.Reason,
+	}
 }

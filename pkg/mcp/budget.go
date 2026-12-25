@@ -4,40 +4,17 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 
+	"cybermes/pkg/httpguard"
 	"cybermes/pkg/scope"
 )
 
-// RequestBudget tracks per-target outbound request counts against scope.yaml max_requests.
-type RequestBudget struct {
-	mu     sync.Mutex
-	counts map[string]int
-}
+// RequestBudget aliases httpguard.Budget (persistent, thread-safe per-target request budget).
+type RequestBudget = httpguard.Budget
 
-// NewRequestBudget creates an initialized, thread-safe RequestBudget tracker.
+// NewRequestBudget creates an in-memory RequestBudget (use httpguard.NewBudget(rootDir) for persistence).
 func NewRequestBudget() *RequestBudget {
-	return &RequestBudget{
-		counts: make(map[string]int),
-	}
-}
-
-// Allow consumes one request from targetSlug's budget if maxRequests > 0 and below limit.
-// When maxRequests <= 0, the budget is unbounded and always allowed.
-func (b *RequestBudget) Allow(targetSlug string, maxRequests int) (used int, allowed bool) {
-	if b == nil {
-		return 0, true
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	cur := b.counts[targetSlug]
-	if maxRequests > 0 && cur >= maxRequests {
-		return cur, false
-	}
-	cur++
-	b.counts[targetSlug] = cur
-	return cur, true
+	return httpguard.NewBudget("")
 }
 
 // resolveAuthProfile resolves an auth profile name (matching Role or Username in scope.yaml testing_accounts)

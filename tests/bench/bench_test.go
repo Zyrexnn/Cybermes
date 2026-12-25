@@ -16,6 +16,7 @@ import (
 
 	"cybermes/pkg/crawl"
 	"cybermes/pkg/probe"
+	"cybermes/pkg/provenance"
 	"cybermes/pkg/verify"
 )
 
@@ -138,8 +139,28 @@ func TestBenchmarkPipeline_MockVulnerableTarget(t *testing.T) {
 	}
 	probeElapsed := time.Since(probeStart)
 
+	baseRel, err := filepath.Rel(workDir, baseProbe.RawPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	exploitRel, err := filepath.Rel(workDir, exploitProbe.RawPath)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := provenance.WriteManifest(workDir, filepath.ToSlash(baseRel), provenance.Manifest{
+		Tool:       "cybermes_http_probe",
+		TargetSlug: "bench_target",
+		TargetURL:  baseURL + "/api/documents/101",
+		ElapsedMs:  baseProbe.ResponseTimeMs,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provenance.WriteManifest(workDir, filepath.ToSlash(exploitRel), provenance.Manifest{
+		Tool:       "cybermes_http_probe",
+		TargetSlug: "bench_target",
+		TargetURL:  baseURL + "/api/documents/102",
+		ElapsedMs:  exploitProbe.ResponseTimeMs,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	exploitBytes, err := os.ReadFile(exploitProbe.RawPath)
@@ -152,10 +173,12 @@ func TestBenchmarkPipeline_MockVulnerableTarget(t *testing.T) {
 	// 3. Proof-of-Exploitation (PoE) Verification Accuracy Checks
 	verifyStart := time.Now()
 	tpRes, err := verify.VerifyArtifact(workDir, verify.EvidenceRequest{
-		ArtifactPath:    filepath.ToSlash(exploitRel),
-		ExpectedSHA256:  exploitSHA,
-		Quotes:          []string{"CONFIDENTIAL_FINANCIAL_DATA_FLAG{IDOR_VALIDATED_SUCCESSFULLY}"},
-		HasDifferential: true,
+		ArtifactPath:     filepath.ToSlash(exploitRel),
+		ExpectedSHA256:   exploitSHA,
+		Quotes:           []string{"CONFIDENTIAL_FINANCIAL_DATA_FLAG{IDOR_VALIDATED_SUCCESSFULLY}"},
+		BaselineArtifact: filepath.ToSlash(baseRel),
+		ProbeArtifact:    filepath.ToSlash(exploitRel),
+		TargetSlug:       "bench_target",
 	})
 	if err != nil {
 		t.Fatalf("true-positive verify failed: %v", err)
@@ -195,23 +218,37 @@ func TestBenchmarkPipeline_MockVulnerableTarget(t *testing.T) {
 
 func BenchmarkVerifyArtifact(b *testing.B) {
 	workDir := b.TempDir()
+	baseRel := "recon/bench/http_base.txt"
+	baseAbs := filepath.Join(workDir, filepath.FromSlash(baseRel))
 	artRel := "recon/bench/http_1.txt"
 	artAbs := filepath.Join(workDir, filepath.FromSlash(artRel))
 	if err := os.MkdirAll(filepath.Dir(artAbs), 0755); err != nil {
 		b.Fatal(err)
 	}
+	basePayload := "GET /api/documents/101 HTTP/1.1\nHost: 127.0.0.1\n\n--- RESPONSE ---\nHTTP/1.1 200 OK\n\n{\"content\":\"Public draft\"}\n"
 	payload := "GET /api/documents/102 HTTP/1.1\nHost: 127.0.0.1\n\n--- RESPONSE ---\nHTTP/1.1 200 OK\n\n{\"content\":\"CONFIDENTIAL_FINANCIAL_DATA_FLAG{IDOR_VALIDATED_SUCCESSFULLY}\"}\n"
+	if err := os.WriteFile(baseAbs, []byte(basePayload), 0600); err != nil {
+		b.Fatal(err)
+	}
 	if err := os.WriteFile(artAbs, []byte(payload), 0600); err != nil {
+		b.Fatal(err)
+	}
+	if err := provenance.WriteManifest(workDir, baseRel, provenance.Manifest{Tool: "cybermes_http_probe", TargetSlug: "bench", TargetURL: "http://127.0.0.1/api/documents/101", ElapsedMs: 10}); err != nil {
+		b.Fatal(err)
+	}
+	if err := provenance.WriteManifest(workDir, artRel, provenance.Manifest{Tool: "cybermes_http_probe", TargetSlug: "bench", TargetURL: "http://127.0.0.1/api/documents/102", ElapsedMs: 12}); err != nil {
 		b.Fatal(err)
 	}
 	sum := sha256.Sum256([]byte(payload))
 	sha := hex.EncodeToString(sum[:])
 
 	req := verify.EvidenceRequest{
-		ArtifactPath:    artRel,
-		ExpectedSHA256:  sha,
-		Quotes:          []string{"CONFIDENTIAL_FINANCIAL_DATA_FLAG{IDOR_VALIDATED_SUCCESSFULLY}"},
-		HasDifferential: true,
+		ArtifactPath:     artRel,
+		ExpectedSHA256:   sha,
+		Quotes:           []string{"CONFIDENTIAL_FINANCIAL_DATA_FLAG{IDOR_VALIDATED_SUCCESSFULLY}"},
+		BaselineArtifact: baseRel,
+		ProbeArtifact:    artRel,
+		TargetSlug:       "bench",
 	}
 
 	b.ResetTimer()

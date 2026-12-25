@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"cybermes/pkg/provenance"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -47,11 +48,15 @@ func TestNewServer(t *testing.T) {
 		"cybermes_search_knowledge",
 		"cybermes_list_skills",
 		"cybermes_get_skill",
+		"cybermes_get_doc",
 		"cybermes_scan_secrets",
 		"cybermes_aggregate_report",
 		"cybermes_generate_pdf",
 		"cybermes_list_findings",
 		"cybermes_record_finding",
+		"cybermes_record_coverage",
+		"cybermes_coverage_frontier",
+		"cybermes_retest_finding",
 		"cybermes_validate_scope",
 		"cybermes_http_probe",
 		"cybermes_recon_crawl",
@@ -62,11 +67,37 @@ func TestNewServer(t *testing.T) {
 		"cybermes_nmap_scan",
 		"cybermes_check_environment",
 		"cybermes_record_evidence",
+		"cybermes_read_artifact",
+		"cybermes_http_request",
+		"cybermes_verify_evidence",
+		"cybermes_compare",
+		"cybermes_export_curl",
+		"cybermes_oob_helper",
+		"cybermes_ingest_api",
+		"cybermes_passive_urls",
+		"cybermes_race_test",
+		"cybermes_jwt_inspect",
+		"cybermes_idor_matrix",
+		"cybermes_verify_export",
+	}
+
+	if len(tools) != len(expectedTools) {
+		var actual []string
+		for k := range tools {
+			actual = append(actual, k)
+		}
+		t.Errorf("F-18 contract: expected %d tools, got %d (%v)", len(expectedTools), len(tools), actual)
 	}
 
 	for _, toolName := range expectedTools {
-		if _, ok := tools[toolName]; !ok {
+		st, ok := tools[toolName]
+		if !ok {
 			t.Errorf("Expected tool %s to be registered", toolName)
+			continue
+		}
+		ann := st.Tool.Annotations
+		if ann.ReadOnlyHint == nil || ann.DestructiveHint == nil || ann.IdempotentHint == nil || ann.OpenWorldHint == nil {
+			t.Errorf("Tool %s is missing required MCP 2025-06-18 annotations: %+v", toolName, ann)
 		}
 	}
 
@@ -212,6 +243,14 @@ func TestToolReportAndRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(reconDir, "http_idor.txt"), []byte("GET /api/v1/invoices/99 HTTP/1.1\nHost: target\n\n--- RESPONSE ---\nHTTP/1.1 200 OK\n\n{\"invoice_id\":99,\"owner\":\"other_user@example.com\"}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := provenance.WriteManifest(rootDir, artRel, provenance.Manifest{
+		Tool:       "cybermes_http_request",
+		TargetSlug: testSlug,
+		TargetURL:  "https://target/api/v1/invoices/99",
+		ElapsedMs:  20,
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -841,8 +880,14 @@ func TestToolCheckEnvironment(t *testing.T) {
 		t.Fatalf("failed to write fake sqlmap: %v", err)
 	}
 
-	srvMock := *srv
-	srvMock.cfg.ToolsDir = tempToolsDir
+	srvMock, err := NewServer(Config{
+		RootDir:  srv.cfg.RootDir,
+		ToolsDir: tempToolsDir,
+		Version:  srv.cfg.Version,
+	})
+	if err != nil {
+		t.Fatalf("failed to create mock server: %v", err)
+	}
 	t.Setenv("PATH", tempToolsDir)
 
 	jsonReq := mcp.CallToolRequest{
@@ -913,12 +958,12 @@ func TestToolNucleiScan(t *testing.T) {
 	srv, _ := setupTestServer(t)
 	ctx := context.Background()
 
-	// Test with a mock / dummy target
+	// Test with an offline local loopback target so tests work in air-gapped CI (I-10)
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Name: "cybermes_nuclei_scan",
 			Arguments: map[string]any{
-				"target_url":      "https://example.com",
+				"target_url":      "http://127.0.0.1:9",
 				"target_slug":     "test_nuclei_slug",
 				"template_id":     "non-existent-dummy-cve-1234",
 				"timeout_seconds": float64(5),
@@ -988,7 +1033,6 @@ func TestToolSubdomainDiscovery(t *testing.T) {
 }
 
 func TestToolFuzzEndpoints(t *testing.T) {
-	srv, _ := setupTestServer(t)
 	ctx := context.Background()
 
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1002,15 +1046,23 @@ func TestToolFuzzEndpoints(t *testing.T) {
 	defer mockServer.Close()
 
 	tmpDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpDir, "scope.yaml"), []byte("targets:\n  - \"127.0.0.1\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	wlFile := filepath.Join(tmpDir, "test_words.txt")
 	_ = os.WriteFile(wlFile, []byte("api/v1/health\nadmin\nlogin\n"), 0644)
+
+	fuzzSrv, err := NewServer(Config{RootDir: tmpDir, Version: "test"})
+	if err != nil {
+		t.Fatalf("NewServer error: %v", err)
+	}
 
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Name: "cybermes_fuzz_endpoints",
 			Arguments: map[string]any{
 				"target_url":      mockServer.URL,
-				"wordlist":        wlFile,
+				"wordlist":        "test_words.txt",
 				"prefer_ffuf":     false,
 				"rate_limit":      float64(25),
 				"timeout_seconds": float64(3),
@@ -1019,7 +1071,7 @@ func TestToolFuzzEndpoints(t *testing.T) {
 		},
 	}
 
-	res, err := srv.handleFuzzEndpoints(ctx, req)
+	res, err := fuzzSrv.handleFuzzEndpoints(ctx, req)
 	if err != nil {
 		t.Fatalf("handleFuzzEndpoints error: %v", err)
 	}
@@ -1357,6 +1409,14 @@ func TestRecordFindingDedupAndEnrichment(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(reconDir, "http_dedup.txt"), []byte("GET /api/v1/invoices/99 HTTP/1.1\nHost: target\n\n--- RESPONSE ---\nHTTP/1.1 200 OK\n\n{\"invoice_id\":99,\"owner\":\"victim@example.com\"}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := provenance.WriteManifest(tmp, artRel, provenance.Manifest{
+		Tool:       "cybermes_http_request",
+		TargetSlug: slug,
+		TargetURL:  "https://target/api/v1/invoices/99",
+		ElapsedMs:  20,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	entries := func() []os.DirEntry {
 		es, _ := os.ReadDir(filepath.Join(tmp, "reports", slug, "findings"))
 		var md []os.DirEntry
@@ -1472,6 +1532,14 @@ func TestRecordFindingValidation(t *testing.T) {
 	}
 	valArtRel := filepath.ToSlash(filepath.Join("recon", slug, "http_auth.txt"))
 	if err := os.WriteFile(filepath.Join(valReconDir, "http_auth.txt"), []byte("GET /api/v1/invoices/99 HTTP/1.1\nHost: target\n\n--- RESPONSE ---\nHTTP/1.1 200 OK\n\n{\"bypassed_role\":\"superadmin\"}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := provenance.WriteManifest(tmp, valArtRel, provenance.Manifest{
+		Tool:       "cybermes_http_request",
+		TargetSlug: slug,
+		TargetURL:  "https://target/api/v1/invoices/99",
+		ElapsedMs:  20,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	resValid, err := srv.handleRecordFinding(ctx, recordFindingReq(slug, map[string]any{

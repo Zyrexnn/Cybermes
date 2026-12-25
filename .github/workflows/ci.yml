@@ -23,8 +23,11 @@ jobs:
           go-version-file: 'go.mod'
           cache: true
 
-      - name: Run Go Unit Tests
-        run: go test -v -race ./pkg/...
+      - name: Run Go Vet
+        run: go vet ./pkg/... ./cmd/... ./tests/bench/...
+
+      - name: Run Go Unit & Benchmark Tests
+        run: go test -v -race -cover ./pkg/... ./tests/bench/...
 
       - name: Run Go Vulnerability Check (govulncheck)
         uses: golang/govulncheck-action@v1

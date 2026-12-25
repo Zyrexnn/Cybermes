@@ -13,13 +13,15 @@ import (
 )
 
 type readArtifactResponse struct {
-	Path         string   `json:"path"`
-	TotalLines   int      `json:"total_lines"`
-	MatchedLines int      `json:"matched_lines"`
-	Offset       int      `json:"offset"`
-	Returned     int      `json:"returned"`
-	NextOffset   int      `json:"next_offset"`
-	Lines        []string `json:"lines"`
+	UntrustedTargetContent bool     `json:"untrusted_target_content"`
+	ContentSecurityNote    string   `json:"content_security_note"`
+	Path                   string   `json:"path"`
+	TotalLines             int      `json:"total_lines"`
+	MatchedLines           int      `json:"matched_lines"`
+	Offset                 int      `json:"offset"`
+	Returned               int      `json:"returned"`
+	NextOffset             int      `json:"next_offset"`
+	Lines                  []string `json:"lines"`
 }
 
 func (s *Server) registerArtifactTools() {
@@ -140,18 +142,21 @@ func (s *Server) handleReadArtifact(ctx context.Context, request mcp.CallToolReq
 	}
 
 	resp := readArtifactResponse{
-		Path:         filepath.ToSlash(cleanRel),
-		TotalLines:   totalLines,
-		MatchedLines: matchedLines,
-		Offset:       offset,
-		Returned:     len(resultLines),
-		NextOffset:   nextOffset,
-		Lines:        resultLines,
+		UntrustedTargetContent: true,
+		ContentSecurityNote:    untrustedTargetContentNote,
+		Path:                   filepath.ToSlash(cleanRel),
+		TotalLines:             totalLines,
+		MatchedLines:           matchedLines,
+		Offset:                 offset,
+		Returned:               len(resultLines),
+		NextOffset:             nextOffset,
+		Lines:                  resultLines,
 	}
 
 	if format == "markdown" {
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("# 📄 Artifact: `%s`\n\n", resp.Path))
+		sb.WriteString(fmt.Sprintf("> ⚠️ `[UNTRUSTED_TARGET_CONTENT]` %s\n\n", untrustedTargetContentNote))
 		sb.WriteString(fmt.Sprintf("- **Total Lines**: `%d` | **Matched**: `%d` | **Returned**: `%d` | **Offset**: `%d` | **Next Offset**: `%d`\n\n",
 			resp.TotalLines, resp.MatchedLines, resp.Returned, resp.Offset, resp.NextOffset))
 		if len(resp.Lines) == 0 {

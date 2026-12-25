@@ -14,7 +14,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
+
+var findingIndexMu sync.Mutex
 
 const findingIndexFile = ".finding_index.json"
 
@@ -60,6 +63,12 @@ func ExtractMethodAndEndpoint(method, endpoint string) (string, string) {
 // FindingFingerprint computes a SHA-256 hex digest from UPPER(method), normalized endpoint path,
 // and alphabetically sorted query parameter names (ignoring param values).
 func FindingFingerprint(method, endpoint string) string {
+	return FindingFingerprintWithClass(method, endpoint, "")
+}
+
+// FindingFingerprintWithClass computes a SHA-256 hex digest including optional vuln_class
+// so distinct vulnerability classes on the same endpoint (e.g. POST /graphql) are not merged.
+func FindingFingerprintWithClass(method, endpoint, vulnClass string) string {
 	m, ep := ExtractMethodAndEndpoint(method, endpoint)
 
 	normPath := ""
@@ -98,7 +107,11 @@ func FindingFingerprint(method, endpoint string) string {
 		normPath = normalizeKeyPart(ep)
 	}
 
+	vc := normalizeKeyPart(vulnClass)
 	canonical := m + "|" + normPath + "|" + strings.Join(paramNames, ",")
+	if vc != "" {
+		canonical += "|" + vc
+	}
 	sum := sha256.Sum256([]byte(canonical))
 	return hex.EncodeToString(sum[:])
 }
@@ -121,8 +134,14 @@ func LoadFindingIndex(findingsDir string) (map[string]string, error) {
 	return idx, nil
 }
 
-// SaveFindingIndex persists the fingerprint index to .finding_index.json in findingsDir.
+// SaveFindingIndex atomically persists the fingerprint index to .finding_index.json in findingsDir.
 func SaveFindingIndex(findingsDir string, idx map[string]string) error {
+	findingIndexMu.Lock()
+	defer findingIndexMu.Unlock()
+	return saveFindingIndexLocked(findingsDir, idx)
+}
+
+func saveFindingIndexLocked(findingsDir string, idx map[string]string) error {
 	if idx == nil {
 		idx = make(map[string]string)
 	}
@@ -133,13 +152,21 @@ func SaveFindingIndex(findingsDir string, idx map[string]string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(findingsDir, findingIndexFile), data, 0644)
+	return writeFileAtomic(filepath.Join(findingsDir, findingIndexFile), data, 0644)
 }
 
 // FindDuplicateByFingerprint checks .finding_index.json first for an O(1) match,
 // falling back to scanning markdown files in findingsDir and refreshing the index.
 func FindDuplicateByFingerprint(findingsDir, method, endpoint string) (string, error) {
-	wantFP := FindingFingerprint(method, endpoint)
+	return FindDuplicateByFingerprintWithClass(findingsDir, method, endpoint, "")
+}
+
+// FindDuplicateByFingerprintWithClass checks for a duplicate finding incorporating vuln_class.
+func FindDuplicateByFingerprintWithClass(findingsDir, method, endpoint, vulnClass string) (string, error) {
+	findingIndexMu.Lock()
+	defer findingIndexMu.Unlock()
+
+	wantFP := FindingFingerprintWithClass(method, endpoint, vulnClass)
 	idx, err := LoadFindingIndex(findingsDir)
 	if err != nil {
 		return "", err
@@ -150,7 +177,6 @@ func FindDuplicateByFingerprint(findingsDir, method, endpoint string) (string, e
 		if _, statErr := os.Stat(candidate); statErr == nil {
 			return candidate, nil
 		}
-		// Stale entry: file was removed; clean it up and mark index dirty.
 		delete(idx, wantFP)
 		dirty = true
 	}
@@ -159,7 +185,7 @@ func FindDuplicateByFingerprint(findingsDir, method, endpoint string) (string, e
 	if err != nil {
 		if os.IsNotExist(err) {
 			if dirty {
-				_ = SaveFindingIndex(findingsDir, idx)
+				_ = saveFindingIndexLocked(findingsDir, idx)
 			}
 			return "", nil
 		}
@@ -180,7 +206,7 @@ func FindDuplicateByFingerprint(findingsDir, method, endpoint string) (string, e
 		if parseErr != nil {
 			continue
 		}
-		fp := FindingFingerprint(meta.Method, meta.Endpoint)
+		fp := FindingFingerprintWithClass(meta.Method, meta.Endpoint, meta.VulnClass)
 		if idx[fp] != e.Name() {
 			idx[fp] = e.Name()
 			dirty = true
@@ -191,7 +217,7 @@ func FindDuplicateByFingerprint(findingsDir, method, endpoint string) (string, e
 	}
 
 	if dirty {
-		_ = SaveFindingIndex(findingsDir, idx)
+		_ = saveFindingIndexLocked(findingsDir, idx)
 	}
 	return matchedPath, nil
 }

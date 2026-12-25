@@ -2,17 +2,16 @@ package mcp
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
+	"cybermes/pkg/oob"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -23,18 +22,10 @@ type exportCurlResponse struct {
 	CurlCommand  string `json:"curl_command"`
 }
 
-type oobHelperResponse struct {
-	Marker            string `json:"marker"`
-	CallbackURL       string `json:"callback_url"`
-	CallbackHTTP      string `json:"callback_http"`
-	CallbackDNS       string `json:"callback_dns"`
-	CorrelationHeader string `json:"correlation_header"`
-	NetworkSent       bool   `json:"network_sent"`
-}
+type oobHelperResponse = oob.OfflineMarker
 
 var (
 	redactedEnvRe = regexp.MustCompile(`^\[REDACTED:([A-Za-z_][A-Za-z0-9_]*)\]$`)
-	oobLabelRe    = regexp.MustCompile(`[^a-z0-9_-]+`)
 )
 
 func (s *Server) registerPoCTools() {
@@ -65,15 +56,29 @@ func (s *Server) registerPoCTools() {
 
 	oobHelperTool := mcp.NewTool(
 		"cybermes_oob_helper",
-		mcp.WithDescription("Generate unique offline out-of-band correlation markers and callback endpoint URLs from an operator-supplied webhook/callback URL (performs zero outbound network requests)."),
+		mcp.WithDescription("Generate unique RFC 1123 offline out-of-band correlation markers and callback endpoints (default, zero network calls), or optionally poll an operator-authorized interactsh-compatible live endpoint when mode='live' and allow_live=true."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(false),
-		mcp.WithOpenWorldHintAnnotation(false),
+		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithString(
 			"callback_url",
-			mcp.Required(),
-			mcp.Description("Operator-controlled webhook or callback listener URL/host (e.g. 'https://listener.example.invalid/hook')."),
+			mcp.Description("Operator-controlled webhook or callback listener URL/host (required in offline mode)."),
+		),
+		mcp.WithString(
+			"mode",
+			mcp.Description("Operation mode: 'offline' (default, zero network requests) or 'live' (requires allow_live=true and poll_url)."),
+			mcp.Enum("offline", "live"),
+			mcp.DefaultString("offline"),
+		),
+		mcp.WithBoolean(
+			"allow_live",
+			mcp.Description("Explicit operator opt-in required to send network poll requests in mode='live' (default: false)."),
+			mcp.DefaultBool(false),
+		),
+		mcp.WithString(
+			"poll_url",
+			mcp.Description("Interactsh-compatible HTTP poll endpoint URL for mode='live'."),
 		),
 		mcp.WithString(
 			"label",
@@ -263,55 +268,49 @@ func (s *Server) handleExportCurl(ctx context.Context, request mcp.CallToolReque
 }
 
 func (s *Server) handleOOBHelper(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	rawCallback := strings.TrimSpace(request.GetString("callback_url", ""))
-	if rawCallback == "" {
-		return mcp.NewToolResultError("callback_url parameter is required"), nil
-	}
-	if !strings.Contains(rawCallback, "://") {
-		rawCallback = "https://" + rawCallback
-	}
-	parsed, err := url.Parse(rawCallback)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return mcp.NewToolResultError(fmt.Sprintf("invalid callback_url %q: expected http/https URL", rawCallback)), nil
-	}
-
-	var randBytes [6]byte
-	if _, err := rand.Read(randBytes[:]); err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("failed to generate marker: %v", err)), nil
-	}
-	randHex := hex.EncodeToString(randBytes[:])
-
-	label := strings.ToLower(strings.TrimSpace(request.GetString("label", "")))
-	label = oobLabelRe.ReplaceAllString(label, "")
-	if len(label) > 16 {
-		label = label[:16]
-	}
-
-	marker := "cbm-" + randHex
-	if label != "" {
-		marker = fmt.Sprintf("cbm-%s-%s", label, randHex)
-	}
-
-	baseHTTP := strings.TrimRight(parsed.String(), "/")
-	callbackHTTP := fmt.Sprintf("%s/%s", baseHTTP, marker)
-	callbackDNS := fmt.Sprintf("%s.%s", marker, parsed.Hostname())
-
-	out := oobHelperResponse{
-		Marker:            marker,
-		CallbackURL:       parsed.String(),
-		CallbackHTTP:      callbackHTTP,
-		CallbackDNS:       callbackDNS,
-		CorrelationHeader: fmt.Sprintf("X-Correlation-ID: %s", marker),
-		NetworkSent:       false,
-	}
-
+	mode := strings.ToLower(strings.TrimSpace(request.GetString("mode", "offline")))
 	format := strings.ToLower(strings.TrimSpace(request.GetString("format", "json")))
+
+	if mode == "live" {
+		allowLive := request.GetBool("allow_live", false)
+		pollURL := strings.TrimSpace(request.GetString("poll_url", ""))
+		res, err := oob.PollLive(ctx, oob.LiveOptions{
+			PollURL:   pollURL,
+			AllowLive: allowLive,
+			Timeout:   10 * time.Second,
+		})
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Live OOB Error: %v", err)), nil
+		}
+		if format == "markdown" {
+			var sb strings.Builder
+			sb.WriteString("# 📡 Live OOB Poll Results\n\n")
+			sb.WriteString(fmt.Sprintf("- **Poll URL**: `%s`\n", res.PollURL))
+			sb.WriteString(fmt.Sprintf("- **Total Interactions**: `%d`\n", res.TotalHits))
+			for _, hit := range res.Interactions {
+				sb.WriteString(fmt.Sprintf("- `%s` | id=`%s` | remote=`%s` | time=`%s`\n", hit.Protocol, hit.UniqueID, hit.RemoteAddress, hit.Timestamp))
+			}
+			return mcp.NewToolResultText(sb.String()), nil
+		}
+		b, _ := json.MarshalIndent(res, "", "  ")
+		return mcp.NewToolResultText(string(b)), nil
+	}
+
+	rawCallback := strings.TrimSpace(request.GetString("callback_url", ""))
+	label := request.GetString("label", "")
+	out, err := oob.GenerateOffline(rawCallback, label)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
 	if format == "markdown" {
 		var sb strings.Builder
 		sb.WriteString("# 📡 Offline OOB Correlation Marker\n\n")
 		sb.WriteString(fmt.Sprintf("- **Marker**: `%s`\n", out.Marker))
 		sb.WriteString(fmt.Sprintf("- **HTTP Callback URL**: `%s`\n", out.CallbackHTTP))
-		sb.WriteString(fmt.Sprintf("- **DNS Label**: `%s`\n", out.CallbackDNS))
+		if out.CallbackDNS != "" {
+			sb.WriteString(fmt.Sprintf("- **DNS Label**: `%s`\n", out.CallbackDNS))
+		}
 		sb.WriteString(fmt.Sprintf("- **Correlation Header**: `%s`\n", out.CorrelationHeader))
 		sb.WriteString("- **Outbound Network Sent**: `false` (offline generator only)\n")
 		return mcp.NewToolResultText(sb.String()), nil

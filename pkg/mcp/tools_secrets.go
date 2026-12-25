@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"cybermes/pkg/provenance"
 	"cybermes/pkg/secrets"
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -71,10 +72,20 @@ func (s *Server) handleScanSecrets(ctx context.Context, request mcp.CallToolRequ
 	if content != "" {
 		findings = secrets.ScanText(content, "raw_content")
 	} else {
-		// Resolve path relative to RootDir if not absolute
-		absPath := targetPath
-		if !filepath.IsAbs(absPath) {
-			absPath = filepath.Join(s.cfg.RootDir, absPath)
+		// Confine path strictly inside RootDir via os.OpenRoot (blocks absolute paths outside root, "..", and symlink escapes).
+		if filepath.IsAbs(strings.TrimSpace(targetPath)) {
+			absRoot, _ := filepath.Abs(s.cfg.RootDir)
+			rel, rErr := filepath.Rel(absRoot, strings.TrimSpace(targetPath))
+			if rErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return mcp.NewToolResultError(fmt.Sprintf("Access Denied: path %q is outside workspace root", targetPath)), nil
+			}
+		}
+		relPath, absPath, err := resolveConfinedRelPath(s.cfg.RootDir, targetPath)
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Access Denied: %v", err)), nil
+		}
+		if isProtectedWorkspaceSecretPath(relPath) {
+			return mcp.NewToolResultError(fmt.Sprintf("Access Denied: protected workspace secret path %q cannot be read via cybermes_scan_secrets", relPath)), nil
 		}
 
 		info, err := os.Stat(absPath)
@@ -117,6 +128,10 @@ func (s *Server) handleScanSecrets(ctx context.Context, request mcp.CallToolRequ
 						if err := os.WriteFile(rawAbs, rawJSON, 0600); err == nil {
 							_ = os.Chmod(rawAbs, 0600)
 							savedPath = rawRel
+							_ = provenance.WriteManifest(s.cfg.RootDir, rawRel, provenance.Manifest{
+								Tool:       "cybermes_scan_secrets",
+								TargetSlug: slug,
+							})
 						}
 					}
 				}
@@ -190,6 +205,27 @@ func filterFindingsBySeverity(findings []secrets.Finding, minSev string) []secre
 		}
 	}
 	return out
+}
+
+func isProtectedWorkspaceSecretPath(relPath string) bool {
+	norm := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(filepath.Clean(relPath)), "./"))
+	base := filepath.Base(norm)
+	if strings.HasPrefix(norm, ".cybermes/") || norm == ".cybermes" ||
+		strings.HasPrefix(norm, ".hermes/") || norm == ".hermes" {
+		return true
+	}
+	if base == ".env" || strings.HasPrefix(base, ".env.") {
+		return true
+	}
+	if strings.HasSuffix(base, ".key") || strings.HasSuffix(base, ".pem") {
+		return true
+	}
+	if !strings.HasPrefix(norm, "recon/") {
+		if (strings.Contains(base, "credentials") || strings.Contains(base, "secrets")) && strings.HasSuffix(base, ".json") {
+			return true
+		}
+	}
+	return false
 }
 
 func maskSecret(raw string) string {
