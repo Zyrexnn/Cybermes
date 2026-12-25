@@ -196,8 +196,9 @@ def probe_mcp_server(name: str, config: dict, timeout_sec: float = 3.5) -> tuple
 def cmd_status(config_path: Path, run_probe: bool = True):
     UI.header(
         "MCP SERVER DIAGNOSTICS & HEALTH CHECK",
-        f"Config: {config_path} | OS: {platform.system()} ({platform.machine()})"
+        f"OS: {platform.system()} ({platform.machine()})"
     )
+    print(f"\n  {UI.BOLD}Config:{UI.RESET} {config_path}")
     
     cfg = load_config(config_path)
     active_servers = cfg.get("mcpServers", {})
@@ -206,7 +207,7 @@ def cmd_status(config_path: Path, run_probe: bool = True):
     total_active = len(active_servers)
     total_disabled = len(disabled_servers)
 
-    print(f"\n  {UI.BOLD}Summary:{UI.RESET} {UI.GREEN}{total_active} Active{UI.RESET} | {UI.DARK_GRAY}{total_disabled} Disabled{UI.RESET}\n")
+    print(f"  {UI.BOLD}Summary:{UI.RESET} {UI.GREEN}{total_active} Active{UI.RESET} | {UI.DARK_GRAY}{total_disabled} Disabled{UI.RESET}\n")
 
     if not active_servers and not disabled_servers:
         print(f"  {UI.badge('INFO', 'warn')} No MCP servers configured in this file.")
@@ -349,7 +350,8 @@ def cmd_optimize(config_path: Path):
 
 
 def cmd_backup_restore(config_path: Path):
-    UI.header("BACKUP & RESTORE CONFIG", f"Path: {config_path}")
+    UI.header("BACKUP & RESTORE CONFIG", "Create or restore snapshots of your MCP config")
+    print(f"\n  {UI.BOLD}Config:{UI.RESET} {config_path}\n")
     
     parent_dir = config_path.parent
     backups = sorted(parent_dir.glob(f"{config_path.name}.bak-*"), reverse=True)
@@ -390,8 +392,9 @@ def interactive_menu(config_path: Path):
     while True:
         UI.header(
             "MCP CONTROLLER (Universal Cross-Platform)",
-            f"OS: {platform.system()} | Python {platform.python_version()} | Config: {config_path.name}"
+            f"OS: {platform.system()} | Python {platform.python_version()}"
         )
+        print(f"  {UI.BOLD}Config:{UI.RESET} {config_path}\n")
         print(f"  [1] Status & Health Check (Latency probe & diagnostics)")
         print(f"  [2] Toggle Server ON / OFF (Optimize RAM & AI token usage)")
         print(f"  [3] Optimize Startup (Pre-cache npx packages)")
@@ -427,7 +430,7 @@ def main():
     parser.add_argument("--no-probe", action="store_true", help="Skip live stdio latency probe during status check")
 
     args = parser.parse_args()
-    config_path = Path(args.config) if args.config else get_default_config_path()
+    config_path = Path(args.config).expanduser().resolve() if args.config else get_default_config_path().resolve()
 
     if args.command == "status":
         cmd_status(config_path, run_probe=not args.no_probe)

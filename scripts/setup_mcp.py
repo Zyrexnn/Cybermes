@@ -519,6 +519,14 @@ def main():
 
     args = parser.parse_args()
 
+    has_node = bool(shutil.which("node") or (sys.platform == "win32" and shutil.which("node.exe")))
+    has_npx = bool(shutil.which("npx") or (sys.platform == "win32" and shutil.which("npx.cmd")))
+    if not args.local and not args.uninstall and not args.status and not (has_node and has_npx):
+        missing = [label for label, found in (("node", has_node), ("npx", has_npx)) if not found]
+        print(f"⚠️  Missing {' and '.join(missing)} on PATH — MCP clients will be configured with 'npx -y cybermes-mcp'")
+        print("    and will fail to start until Node.js (v18+, with npx) is installed: https://nodejs.org/")
+        print("    Install Node.js, or re-run with --local to use a compiled binary instead.\n")
+
     local_bin = get_local_binary_path() if args.local else None
     clients = get_client_definitions(use_local=args.local, local_bin=local_bin)
 
@@ -625,7 +633,8 @@ def main():
 
     print("=" * 70)
     print(f"🎉 Auto-installer finished! Evaluated: {detected}, Updated: {injected}")
-    print("💡 Note: Restart your AI client (Cursor, Claude, Windsurf, etc.) to reload MCP tools.\n")
+    print("💡 Note: Fully quit and relaunch your AI client (Cursor, Claude, Windsurf, etc.) to reload MCP tools.")
+    print("   For stdio/npx clients, launch from a NEW terminal so the updated PATH is inherited.\n")
     return 0
 
 

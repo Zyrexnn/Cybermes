@@ -11,7 +11,7 @@ The **Cybermes MCP Server** implements the official **Model Context Protocol (MC
 | **Method 0 (NPX Auto-Wizard)** | Fastest setup, zero manual editing | Node.js (v18+) | `npx -y cybermes-mcp install` |
 | **Method 1 (Global Binary)** | Zero-latency, instant startup, offline | Node.js (v18+) | `npm i -g cybermes-mcp`<br>`cybermes-mcp install --global` |
 | **Method 2 (Targeted Flags)** | Configuring 1 or 2 specific IDEs only | Node.js (v18+) | `npx cybermes-mcp install --gemini --cursor` |
-| **Method 3 (Native Go)** | Air-gapped / Enterprise / Core Devs | Go compiler (v1.23+) | `go build -o tools/bin/cybermes-mcp ./cmd/cybermes-mcp` |
+| **Method 3 (Native Go)** | Air-gapped / Enterprise / Core Devs | Go compiler (see `go.mod`) | `go build -o tools/bin/cybermes-mcp ./cmd/cybermes-mcp` |
 
 ---
 
@@ -81,7 +81,7 @@ npx -y cybermes-mcp doctor
 # View configuration and discovery status across all AI IDEs:
 npx -y cybermes-mcp status
 
-# Inspect full capability table of all 14 active MCP tools and permissions:
+# Inspect full capability table of all active native MCP tools and permissions:
 npx -y cybermes-mcp tools
 
 # Search 200+ offline security playbooks directly in terminal:
@@ -96,6 +96,13 @@ cybermes-mcp config list
 # Cleanly uninstall Cybermes configuration from AI clients:
 npx -y cybermes-mcp uninstall
 ```
+
+### Local MCP Manager (status / toggle / optimize / backup)
+```bash
+./mcp.sh            # Linux / macOS  (or: python3 scripts/mcp.py)
+.\mcp.bat           # Windows        (or: .\mcp.ps1)
+```
+Reports each configured server's health, toggles servers to save RAM/tokens, pre-caches `npx` packages, and snapshots `mcp_config.json`. Pass `--config <path>` (default: `~/.gemini/config/mcp_config.json`) to manage another client's config file.
 
 ---
 
@@ -317,9 +324,12 @@ npx -y cybermes-mcp install --local
 
 ---
 
-## 🛡️ Complete Capabilities Catalog (34 Tools, Resources & Prompts)
+## 🛡️ Complete Capabilities Catalog (Tools, Resources & Prompts)
 
-### 🛠️ 34 Native MCP Tools
+### 🛠️ Native MCP Tools
+
+> Run `npx -y cybermes-mcp doctor` to check the live tool count from your installed binary, or `npx -y cybermes-mcp tools` for the CLI capability table.
+
 | Tool Name | Engine & Scope | Auto-Approve | Purpose |
 | :--- | :--- | :---: | :--- |
 | `cybermes_generate_pdf` | PDF Engine / `chromedp` | ✔ Yes | Export pixel-perfect executive PDF security reports and interactive HTML dashboards (with CSP & link sanitization). |
@@ -372,7 +382,8 @@ npx -y cybermes-mcp install --local
 
 ## 🧪 Post-Installation Verification
 
-1. Restart your AI IDE / Client.
-2. In your chat window, enter this test prompt:
+1. Fully quit and relaunch your AI IDE / Client (for stdio/npx clients, launch from a new terminal so the updated `PATH` is inherited).
+2. Run `npx -y cybermes-mcp doctor` to confirm binary health and a live JSON-RPC handshake.
+3. In your chat window, enter this test prompt:
    > *"Check Cybermes system health and search knowledge base for JWT authentication bypasses."*
-3. Your AI model will execute `cybermes_search_knowledge` and return structured security intelligence instantly.
+4. Your AI model will execute `cybermes_search_knowledge` and return structured security intelligence instantly.

@@ -6,11 +6,34 @@
  */
 
 const fs = require('fs');
+const path = require('path');
 const { ANSI, printBanner, printDivider, badge } = require('../utils/ui');
 const { VERSION } = require('../utils/binary');
 const { getClientDefinitions } = require('../adapters/clients');
 const { injectClientConfig } = require('../adapters/injector');
 const { promptRadio, promptCheckbox } = require('../utils/prompt');
+
+function hasCommandOnPath(cmd) {
+  const pathEnv = process.env.PATH || '';
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const exts = process.platform === 'win32'
+    ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)
+    : [''];
+
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, `${cmd}${ext}`);
+      try {
+        if (!fs.statSync(candidate).isFile()) continue;
+        if (process.platform !== 'win32') {
+          fs.accessSync(candidate, fs.constants.X_OK);
+        }
+        return true;
+      } catch (_) {}
+    }
+  }
+  return false;
+}
 
 async function runInstaller(options = {}) {
   printBanner('Universal AI Client Auto-Injector & Setup Wizard');
@@ -66,6 +89,9 @@ async function runInstaller(options = {}) {
   let evaluatedCount = 0;
 
   const modeLabel = useGlobal ? 'Global Executable (cybermes-mcp)' : 'NPX On-Demand (npx -y cybermes-mcp@latest)';
+  if (!useGlobal && !options.useLocal && !hasCommandOnPath('npx')) {
+    console.log(`  ${ANSI.yellow}[WARN]${ANSI.reset} 'npx' was not found on PATH — configured clients will fail to launch until Node.js (with npm/npx) is available.\n`);
+  }
   console.log(`  ${ANSI.bold}INJECTION RESULTS:${ANSI.reset} ${ANSI.dim}(Mode: ${modeLabel})${ANSI.reset}`);
   printDivider(74);
 
@@ -103,7 +129,9 @@ async function runInstaller(options = {}) {
     console.log(`\n  ${ANSI.green}✔ Installation Complete!${ANSI.reset} Configured: ${ANSI.bold}${injectedCount + readyCount}${ANSI.reset} client(s) [${ANSI.cyan}${useGlobal ? 'Global' : 'NPX'}${ANSI.reset} mode]`);
     console.log(`
   ${ANSI.bold}📌 NEXT STEPS:${ANSI.reset}
-    1. Restart your selected AI IDEs/Clients (Cursor, Gemini, Claude Desktop, etc.).
+    1. Fully quit and relaunch your selected AI clients (Cursor, Gemini, Claude Desktop, etc.).
+       For stdio/${useGlobal ? 'global' : 'npx'} clients, ${ANSI.cyan}bootstrap them from a NEW terminal${ANSI.reset} so they inherit
+       an up-to-date PATH — apps already running may not see ${useGlobal ? 'cybermes-mcp' : 'npx'}.
     2. In your AI chat window, ask:
        ${ANSI.cyan}"Search Cybermes knowledge base for JWT vulnerabilities"${ANSI.reset}
     3. Run ${ANSI.cyan}cybermes-mcp doctor${ANSI.reset} anytime to verify system & handshake health.\n`);

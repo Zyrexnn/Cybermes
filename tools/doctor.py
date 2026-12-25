@@ -210,6 +210,16 @@ def check_tools(root_dir: Path, auto_fix: bool = False) -> tuple[int, int, int]:
         sep = ";" if sys.platform == "win32" else ":"
         os.environ["PATH"] = f"{tools_bin}{sep}{os.environ.get('PATH', '')}"
 
+    node_bin = shutil.which("node") or (sys.platform == "win32" and shutil.which("node.exe"))
+    npx_bin = shutil.which("npx") or (sys.platform == "win32" and shutil.which("npx.cmd"))
+    if node_bin and npx_bin:
+        print_status("ok", "Node.js + npx", "Present (required for npx-installed MCP servers)")
+        passed += 1
+    else:
+        missing = [label for label, found in (("node", node_bin), ("npx", npx_bin)) if not found]
+        print_status("warn", "Node.js + npx", f"Missing: {', '.join(missing)} (needed by npx-installed MCP servers)")
+        warns += 1
+
     tools = [
         ("smart_pipe", "Stream Output Filter", False),
         ("secret_scan", "Secret Scanner", False),
