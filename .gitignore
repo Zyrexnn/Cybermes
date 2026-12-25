@@ -55,6 +55,7 @@ tools/bin/*
 !tools/bin/.gitkeep
 !tools/bin/nmap
 !tools/bin/sqlmap
+bin/
 bin/*.exe
 *.exe
 *.dll
@@ -112,7 +113,8 @@ desktop.ini
 .claude/
 anti-slop/
 
-# 9. Superpowers & Agent Workspace Plans / Specs
+# 9. Superpowers & Agent Workspace Plans / Specs / Internal Graphs
 docs/superpowers/
+graphify-out/
 
 
