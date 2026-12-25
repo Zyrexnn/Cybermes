@@ -2,50 +2,31 @@ package mcp
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 
 	"cybermes/pkg/verify"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
-type compareResponse struct {
-	Verdict          string   `json:"verdict"`
-	BaselinePath     string   `json:"baseline_path"`
-	ProbePath        string   `json:"probe_path"`
-	StatusBaseline   int      `json:"status_baseline"`
-	StatusProbe      int      `json:"status_probe"`
-	BodyHashBaseline string   `json:"body_hash_baseline"`
-	BodyHashProbe    string   `json:"body_hash_probe"`
-	TimingDeltaMs    int64    `json:"timing_delta_ms"`
-	ChangedHeaders   []string `json:"changed_headers,omitempty"`
-	Summary          string   `json:"summary"`
-}
-
 func (s *Server) registerVerifyTools() {
 	verifyTool := mcp.NewTool(
 		"cybermes_verify_evidence",
-		mcp.WithDescription("Deterministically verify vulnerability claims against a saved raw artifact (under recon/ or reports/) by checking symlink-safe path containment, SHA-256 integrity, and specific verbatim quotes (>=8 chars, non-generic) to compute Proof of Exploitation (PoE 0-4)."),
+		mcp.WithDescription("Deterministically verify vulnerability claims against a server-signed captured artifact (under recon/) by verifying its HMAC provenance manifest, SHA-256 integrity, specific verbatim quotes (>=8 chars, non-generic), and optional server-computed differential comparison to compute Proof of Exploitation (PoE 0-4)."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithString(
 			"target_slug",
-			mcp.Description("Optional target slug to restrict artifact verification to recon/<slug>/ or reports/<slug>/."),
+			mcp.Description("Optional target slug to restrict artifact verification to recon/<slug>/."),
 		),
 		mcp.WithString(
 			"artifact_path",
 			mcp.Required(),
-			mcp.Description("Workspace-relative path to the saved raw artifact under recon/ or reports/ (e.g. 'recon/example_com/http_123.txt')."),
+			mcp.Description("Workspace-relative path to the saved raw artifact under recon/ (e.g. 'recon/example_com/http_123.txt'). Free-form notes under reports/ are rejected."),
 		),
 		mcp.WithString(
 			"expected_sha256",
@@ -55,12 +36,15 @@ func (s *Server) registerVerifyTools() {
 			"quotes",
 			mcp.Required(),
 			mcp.WithStringItems(),
-			mcp.Description("List of specific verbatim quotes (>=8 chars, non-generic) expected inside the artifact."),
+			mcp.Description("List of specific verbatim quotes (>=8 chars, non-generic) expected inside the artifact response."),
 		),
-		mcp.WithBoolean(
-			"has_differential",
-			mcp.Description("Set to true if differential proof (baseline vs exploit, account A vs B, or timing) has been established."),
-			mcp.DefaultBool(false),
+		mcp.WithString(
+			"baseline_artifact",
+			mcp.Description("Optional workspace-relative path to a provenanced baseline capture under recon/ for server-computed differential proof (required for PoE 4)."),
+		),
+		mcp.WithString(
+			"probe_artifact",
+			mcp.Description("Optional workspace-relative path to the provenanced probe/exploit capture under recon/ (defaults to artifact_path when baseline_artifact is set)."),
 		),
 		mcp.WithString(
 			"format",
@@ -74,34 +58,28 @@ func (s *Server) registerVerifyTools() {
 
 	compareTool := mcp.NewTool(
 		"cybermes_compare",
-		mcp.WithDescription("Perform differential analysis between two saved raw HTTP artifacts (baseline vs exploit, or Account A vs Account B) to detect status, content, or timing differentials while ignoring volatile headers."),
+		mcp.WithDescription("Perform server-side differential analysis between two provenanced raw HTTP artifacts under recon/ (baseline vs exploit, or Account A vs Account B) using manifest-derived timing and ignoring volatile headers."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
 		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithString(
+			"target_slug",
+			mcp.Description("Optional target slug to enforce per-target artifact isolation under recon/<slug>/."),
+		),
+		mcp.WithString(
 			"baseline_path",
 			mcp.Required(),
-			mcp.Description("Workspace-relative path to the baseline artifact under recon/ or reports/."),
+			mcp.Description("Workspace-relative path to the provenanced baseline artifact under recon/."),
 		),
 		mcp.WithString(
 			"probe_path",
 			mcp.Required(),
-			mcp.Description("Workspace-relative path to the probe/exploit/Account-B artifact under recon/ or reports/."),
-		),
-		mcp.WithNumber(
-			"baseline_elapsed_ms",
-			mcp.Description("Optional elapsed response time in milliseconds for the baseline request."),
-			mcp.DefaultNumber(0),
-		),
-		mcp.WithNumber(
-			"probe_elapsed_ms",
-			mcp.Description("Optional elapsed response time in milliseconds for the probe request."),
-			mcp.DefaultNumber(0),
+			mcp.Description("Workspace-relative path to the provenanced probe/exploit/Account-B artifact under recon/."),
 		),
 		mcp.WithNumber(
 			"timing_threshold_ms",
-			mcp.Description("Minimum absolute timing difference in milliseconds to flag differential:timing (default: 1500)."),
+			mcp.Description("Minimum absolute manifest timing difference in milliseconds to flag differential:timing (default: 1500)."),
 			mcp.DefaultNumber(1500),
 		),
 		mcp.WithString(
@@ -144,7 +122,6 @@ func extractStringListArg(request mcp.CallToolRequest, key string) []string {
 		if trimmed == "" {
 			return nil
 		}
-		// Allow JSON array string or newline-separated quotes
 		if strings.HasPrefix(trimmed, "[") {
 			var parsed []string
 			if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
@@ -169,32 +146,34 @@ func (s *Server) handleVerifyEvidence(ctx context.Context, request mcp.CallToolR
 	artifactPath := strings.TrimSpace(request.GetString("artifact_path", ""))
 	expectedSHA := strings.TrimSpace(request.GetString("expected_sha256", ""))
 	quotes := extractStringListArg(request, "quotes")
-	hasDiff := request.GetBool("has_differential", false)
+	baselineArtifact := strings.TrimSpace(request.GetString("baseline_artifact", ""))
+	probeArtifact := strings.TrimSpace(request.GetString("probe_artifact", ""))
 	format := strings.ToLower(strings.TrimSpace(request.GetString("format", "json")))
 
 	if artifactPath == "" {
 		return mcp.NewToolResultError("artifact_path parameter is required"), nil
 	}
 
-	// If target_slug is provided, verify it sanitizes non-empty and artifact stays inside recon/<slug> or reports/<slug>/evidence
+	var sanitizedSlug string
 	if targetSlug != "" {
-		slug := sanitizeSlug(targetSlug)
-		if slug == "" {
+		sanitizedSlug = sanitizeSlug(targetSlug)
+		if sanitizedSlug == "" {
 			return mcp.NewToolResultError(fmt.Sprintf("Invalid target_slug %q: sanitized slug is empty", targetSlug)), nil
 		}
 		absPath := filepath.Join(s.cfg.RootDir, filepath.Clean(artifactPath))
-		reconSlugBase := filepath.Join(s.cfg.RootDir, "recon", slug)
-		reportsEvBase := filepath.Join(s.cfg.RootDir, "reports", slug, "evidence")
-		if !isSafeSubpath(reconSlugBase, absPath) && !isSafeSubpath(reportsEvBase, absPath) {
-			return mcp.NewToolResultError(fmt.Sprintf("Access Denied: artifact_path '%s' does not belong to target_slug '%s' (must be under recon/%s/ or reports/%s/evidence/)", artifactPath, slug, slug, slug)), nil
+		reconSlugBase := filepath.Join(s.cfg.RootDir, "recon", sanitizedSlug)
+		if !isSafeSubpath(reconSlugBase, absPath) {
+			return mcp.NewToolResultError(fmt.Sprintf("Access Denied: artifact_path '%s' does not belong to target_slug '%s' (must be under recon/%s/)", artifactPath, sanitizedSlug, sanitizedSlug)), nil
 		}
 	}
 
 	res, err := verify.VerifyArtifact(s.cfg.RootDir, verify.EvidenceRequest{
-		ArtifactPath:    artifactPath,
-		ExpectedSHA256:  expectedSHA,
-		Quotes:          quotes,
-		HasDifferential: hasDiff,
+		ArtifactPath:     artifactPath,
+		ExpectedSHA256:   expectedSHA,
+		Quotes:           quotes,
+		BaselineArtifact: baselineArtifact,
+		ProbeArtifact:    probeArtifact,
+		TargetSlug:       sanitizedSlug,
 	})
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("Verification Error: %v", err)), nil
@@ -208,6 +187,9 @@ func (s *Server) handleVerifyEvidence(ctx context.Context, request mcp.CallToolR
 		sb.WriteString(fmt.Sprintf("- **Artifact**: `%s`\n", res.ArtifactPath))
 		sb.WriteString(fmt.Sprintf("- **SHA-256**: `%s`\n", res.ArtifactSHA256))
 		sb.WriteString(fmt.Sprintf("- **Matched Quotes**: `%d` | **Missing/Rejected**: `%d`\n", len(res.MatchedQuotes), len(res.MissingQuotes)))
+		if res.Compare != nil {
+			sb.WriteString(fmt.Sprintf("- **Differential Verdict**: `%s` (SHA-256 `%.12s...`)\n", res.Compare.Verdict, res.Compare.VerdictSHA256))
+		}
 		sb.WriteString(fmt.Sprintf("- **Reason**: %s\n", res.Reason))
 		return mcp.NewToolResultText(sb.String()), nil
 	}
@@ -219,115 +201,10 @@ func (s *Server) handleVerifyEvidence(ctx context.Context, request mcp.CallToolR
 	return mcp.NewToolResultText(string(data)), nil
 }
 
-type parsedHTTPResp struct {
-	StatusCode int
-	Headers    map[string]string
-	Body       string
-}
-
-func (s *Server) readSafeArtifactBytes(relPath string) (string, []byte, error) {
-	relPath = strings.TrimSpace(relPath)
-	if relPath == "" {
-		return "", nil, fmt.Errorf("artifact path is required")
-	}
-	if filepath.IsAbs(relPath) {
-		return "", nil, fmt.Errorf("artifact path must be relative to workspace root")
-	}
-	cleanRel := filepath.Clean(relPath)
-	absPath := filepath.Join(s.cfg.RootDir, cleanRel)
-
-	reconBase := filepath.Join(s.cfg.RootDir, "recon")
-	reportsBase := filepath.Join(s.cfg.RootDir, "reports")
-	if !isSafeSubpath(reconBase, absPath) && !isSafeSubpath(reportsBase, absPath) {
-		return "", nil, fmt.Errorf("access denied: path %q must reside under recon/ or reports/ without symlink escape", relPath)
-	}
-	fi, err := os.Stat(absPath)
-	if err != nil {
-		return "", nil, fmt.Errorf("artifact not accessible: %w", err)
-	}
-	if !fi.Mode().IsRegular() {
-		return "", nil, fmt.Errorf("artifact path %q must point to a regular file", relPath)
-	}
-	f, err := os.Open(absPath)
-	if err != nil {
-		return "", nil, err
-	}
-	defer f.Close()
-	const maxSize = 16 * 1024 * 1024
-	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
-	if err != nil {
-		return "", nil, err
-	}
-	if len(data) > maxSize {
-		return "", nil, fmt.Errorf("artifact exceeds 16 MB safety limit")
-	}
-	return filepath.ToSlash(cleanRel), data, nil
-}
-
-func parseRawHTTPResponse(content string) parsedHTTPResp {
-	normalized := strings.ReplaceAll(content, "\r\n", "\n")
-	respSection := normalized
-	if idx := strings.Index(normalized, "--- RESPONSE ---\n"); idx >= 0 {
-		respSection = normalized[idx+len("--- RESPONSE ---\n"):]
-	}
-
-	res := parsedHTTPResp{
-		Headers: make(map[string]string),
-	}
-
-	headPart, bodyPart, hasBlank := strings.Cut(respSection, "\n\n")
-	if !hasBlank {
-		// Might be raw body or headerless response
-		lines := strings.Split(respSection, "\n")
-		if len(lines) > 0 && strings.HasPrefix(strings.ToUpper(strings.TrimSpace(lines[0])), "HTTP/") {
-			res.StatusCode = parseHTTPStatusCode(lines[0])
-			for _, line := range lines[1:] {
-				if k, v, ok := strings.Cut(line, ":"); ok {
-					res.Headers[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
-				}
-			}
-			return res
-		}
-		res.Body = respSection
-		return res
-	}
-
-	lines := strings.Split(headPart, "\n")
-	if len(lines) > 0 && strings.HasPrefix(strings.ToUpper(strings.TrimSpace(lines[0])), "HTTP/") {
-		res.StatusCode = parseHTTPStatusCode(lines[0])
-		for _, line := range lines[1:] {
-			if k, v, ok := strings.Cut(line, ":"); ok {
-				res.Headers[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
-			}
-		}
-		res.Body = bodyPart
-		return res
-	}
-
-	res.Body = respSection
-	return res
-}
-
-func parseHTTPStatusCode(statusLine string) int {
-	fields := strings.Fields(statusLine)
-	if len(fields) >= 2 {
-		if code, err := strconv.Atoi(fields[1]); err == nil {
-			return code
-		}
-	}
-	return 0
-}
-
-func sha256Hex(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])
-}
-
 func (s *Server) handleCompare(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	targetSlug := strings.TrimSpace(request.GetString("target_slug", ""))
 	baselinePath := strings.TrimSpace(request.GetString("baseline_path", ""))
 	probePath := strings.TrimSpace(request.GetString("probe_path", ""))
-	baseElapsed := int64(request.GetFloat("baseline_elapsed_ms", 0))
-	probeElapsed := int64(request.GetFloat("probe_elapsed_ms", 0))
 	threshold := int64(request.GetFloat("timing_threshold_ms", 1500))
 	if threshold <= 0 {
 		threshold = 1500
@@ -335,97 +212,40 @@ func (s *Server) handleCompare(ctx context.Context, request mcp.CallToolRequest)
 	ignoreRaw := request.GetString("ignore_headers", "")
 	format := strings.ToLower(strings.TrimSpace(request.GetString("format", "json")))
 
-	cleanBase, baseBytes, err := s.readSafeArtifactBytes(baselinePath)
-	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("Baseline artifact error: %v", err)), nil
-	}
-	cleanProbe, probeBytes, err := s.readSafeArtifactBytes(probePath)
-	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("Probe artifact error: %v", err)), nil
+	var sanitizedSlug string
+	if targetSlug != "" {
+		sanitizedSlug = sanitizeSlug(targetSlug)
+		if sanitizedSlug == "" {
+			return mcp.NewToolResultError(fmt.Sprintf("Invalid target_slug %q: sanitized slug is empty", targetSlug)), nil
+		}
 	}
 
-	ignored := map[string]struct{}{
-		"date":         {},
-		"etag":         {},
-		"x-request-id": {},
-		"set-cookie":   {},
-		"cf-ray":       {},
-		"age":          {},
-	}
+	var ignoreList []string
 	if strings.TrimSpace(ignoreRaw) != "" {
 		for _, part := range strings.Split(ignoreRaw, ",") {
-			if h := strings.ToLower(strings.TrimSpace(part)); h != "" {
-				ignored[h] = struct{}{}
+			if h := strings.TrimSpace(part); h != "" {
+				ignoreList = append(ignoreList, h)
 			}
 		}
 	}
 
-	baseParsed := parseRawHTTPResponse(string(baseBytes))
-	probeParsed := parseRawHTTPResponse(string(probeBytes))
-
-	bodyHashBase := sha256Hex(baseParsed.Body)
-	bodyHashProbe := sha256Hex(probeParsed.Body)
-
-	// Collect non-ignored header diffs for reporting
-	allHeaderKeys := make(map[string]struct{})
-	for k := range baseParsed.Headers {
-		if _, skip := ignored[k]; !skip {
-			allHeaderKeys[k] = struct{}{}
-		}
-	}
-	for k := range probeParsed.Headers {
-		if _, skip := ignored[k]; !skip {
-			allHeaderKeys[k] = struct{}{}
-		}
-	}
-	var changedHeaders []string
-	for k := range allHeaderKeys {
-		if baseParsed.Headers[k] != probeParsed.Headers[k] {
-			changedHeaders = append(changedHeaders, k)
-		}
-	}
-	sort.Strings(changedHeaders)
-
-	timingDelta := probeElapsed - baseElapsed
-	absDelta := timingDelta
-	if absDelta < 0 {
-		absDelta = -absDelta
-	}
-
-	verdict := "idempotent"
-	summary := "Responses are identical in status, body hash, and within timing threshold (volatile headers ignored)."
-	switch {
-	case baseParsed.StatusCode != probeParsed.StatusCode:
-		verdict = "differential:status"
-		summary = fmt.Sprintf("HTTP status changed from %d to %d.", baseParsed.StatusCode, probeParsed.StatusCode)
-	case bodyHashBase != bodyHashProbe:
-		verdict = "differential:content"
-		summary = fmt.Sprintf("Response body differs (status %d unchanged; %d B vs %d B).", baseParsed.StatusCode, len(baseParsed.Body), len(probeParsed.Body))
-	case (baseElapsed > 0 || probeElapsed > 0) && absDelta >= threshold:
-		verdict = "differential:timing"
-		summary = fmt.Sprintf("Significant timing differential detected: %d ms delta (threshold %d ms).", timingDelta, threshold)
-	}
-
-	out := compareResponse{
-		Verdict:          verdict,
-		BaselinePath:     cleanBase,
-		ProbePath:        cleanProbe,
-		StatusBaseline:   baseParsed.StatusCode,
-		StatusProbe:      probeParsed.StatusCode,
-		BodyHashBaseline: bodyHashBase,
-		BodyHashProbe:    bodyHashProbe,
-		TimingDeltaMs:    timingDelta,
-		ChangedHeaders:   changedHeaders,
-		Summary:          summary,
+	out, err := verify.CompareArtifacts(s.cfg.RootDir, baselinePath, probePath, verify.CompareOptions{
+		TargetSlug:        sanitizedSlug,
+		TimingThresholdMs: threshold,
+		IgnoreHeaders:     ignoreList,
+	})
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Compare error: %v", err)), nil
 	}
 
 	if format == "markdown" {
 		var sb strings.Builder
 		sb.WriteString("# ⚖️ Differential Comparison\n\n")
 		sb.WriteString(fmt.Sprintf("- **Verdict**: `%s`\n", out.Verdict))
+		sb.WriteString(fmt.Sprintf("- **Verdict SHA-256**: `%s`\n", out.VerdictSHA256))
 		sb.WriteString(fmt.Sprintf("- **Baseline**: `%s` (Status `%d`, Body SHA-256 `%.12s...`)\n", out.BaselinePath, out.StatusBaseline, out.BodyHashBaseline))
 		sb.WriteString(fmt.Sprintf("- **Probe**: `%s` (Status `%d`, Body SHA-256 `%.12s...`)\n", out.ProbePath, out.StatusProbe, out.BodyHashProbe))
-		sb.WriteString(fmt.Sprintf("- **Timing Delta**: `%d ms`\n", out.TimingDeltaMs))
+		sb.WriteString(fmt.Sprintf("- **Timing Delta (Manifest)**: `%d ms`\n", out.TimingDeltaMs))
 		if len(out.ChangedHeaders) > 0 {
 			sb.WriteString(fmt.Sprintf("- **Changed Headers**: `%s`\n", strings.Join(out.ChangedHeaders, ", ")))
 		}

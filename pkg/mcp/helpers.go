@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"cybermes/pkg/httpguard"
 	"cybermes/pkg/scope"
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -99,6 +100,10 @@ func (s *Server) resolveSlug(explicitSlug, defaultInput string) string {
 }
 
 func (s *Server) loadAndEnforceScope(target, targetSlug string) (*scope.ScopeConfig, *mcp.CallToolResult) {
+	return s.loadAndEnforceRequestScope(target, targetSlug, "GET", "")
+}
+
+func (s *Server) loadAndEnforceRequestScope(target, targetSlug, method, action string) (*scope.ScopeConfig, *mcp.CallToolResult) {
 	cfg, _, err := scope.FindScopeConfig(s.cfg.RootDir, targetSlug)
 	if err != nil {
 		s.appendScopeAudit(targetSlug, target, false, "scope_load_error", err.Error())
@@ -108,12 +113,59 @@ func (s *Server) loadAndEnforceScope(target, targetSlug string) (*scope.ScopeCon
 		s.appendScopeAudit(targetSlug, target, false, "no_scope_config", "no scope config loaded")
 		return nil, mcp.NewToolResultError("Scope Guard Error: no scope config loaded")
 	}
-	val := scope.ValidateTarget(target, cfg)
+	val := scope.ValidateRequest(target, method, action, cfg)
 	s.appendScopeAudit(targetSlug, target, val.Allowed, val.MatchedBy, val.Reason)
 	if !val.Allowed {
 		return nil, mcp.NewToolResultError(fmt.Sprintf("Scope Guard Violation: %s", val.Reason))
 	}
 	return cfg, nil
+}
+
+func (s *Server) getSharedRateLimiter(targetSlug string, rateLimit int) *httpguard.RateLimiter {
+	if rateLimit <= 0 {
+		return httpguard.NewRateLimiter(0)
+	}
+	key := fmt.Sprintf("%s:%d", targetSlug, rateLimit)
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+	if s.rateLimiters == nil {
+		s.rateLimiters = make(map[string]*httpguard.RateLimiter)
+	}
+	if rl, ok := s.rateLimiters[key]; ok {
+		return rl
+	}
+	rl := httpguard.NewRateLimiter(rateLimit)
+	s.rateLimiters[key] = rl
+	return rl
+}
+
+func redactAuthSecret(msg, authHeaderVal, authTokenEnv string) string {
+	if authHeaderVal == "" {
+		return msg
+	}
+	redacted := "[REDACTED]"
+	if authTokenEnv != "" {
+		redacted = "[REDACTED:" + authTokenEnv + "]"
+	}
+	msg = strings.ReplaceAll(msg, authHeaderVal, redacted)
+	if parts := strings.SplitN(authHeaderVal, " ", 2); len(parts) == 2 && parts[1] != "" {
+		msg = strings.ReplaceAll(msg, parts[1], redacted)
+	}
+	return msg
+}
+
+func (s *Server) newHTTPGuard(cfg *scope.ScopeConfig, targetSlug, action string, rateLimit int, followRedirects bool) *httpguard.Guard {
+	return &httpguard.Guard{
+		Scope:           cfg,
+		TargetSlug:      targetSlug,
+		Action:          action,
+		Budget:          s.budget,
+		Rate:            s.getSharedRateLimiter(targetSlug, rateLimit),
+		FollowRedirects: followRedirects,
+		Audit: func(target string, allowed bool, rule, reason string) {
+			s.appendScopeAudit(targetSlug, target, allowed, rule, reason)
+		},
+	}
 }
 
 func (s *Server) enforceScope(target, targetSlug string) *mcp.CallToolResult {
@@ -242,4 +294,53 @@ func isSafeSubpath(baseDir, targetPath string) bool {
 		return false
 	}
 	return true
+}
+
+// resolveConfinedRelPath validates that userPath stays strictly within baseDir
+// without path traversal or symlink escape (verified via Go 1.26 os.OpenRoot).
+// It returns the cleaned slash-normalized relative path inside baseDir and the
+// full path joined with baseDir.
+func resolveConfinedRelPath(baseDir, userPath string) (string, string, error) {
+	raw := strings.TrimSpace(userPath)
+	if raw == "" {
+		return "", "", fmt.Errorf("path is required")
+	}
+
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid base directory: %w", err)
+	}
+
+	var relPath string
+	if filepath.IsAbs(raw) {
+		rel, rErr := filepath.Rel(absBase, raw)
+		if rErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", "", fmt.Errorf("access denied: absolute path %q is outside workspace root", userPath)
+		}
+		relPath = rel
+	} else {
+		relPath = filepath.Clean(raw)
+	}
+
+	slashRel := filepath.ToSlash(relPath)
+	if slashRel == "" || slashRel == "." || slashRel == ".." || strings.HasPrefix(slashRel, "../") || strings.HasPrefix(slashRel, "/") {
+		return "", "", fmt.Errorf("access denied: path %q escapes workspace root", userPath)
+	}
+
+	// Verify confinement with os.OpenRoot (blocks symlink escapes at OS level)
+	root, err := os.OpenRoot(absBase)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to open root directory: %w", err)
+	}
+	defer root.Close()
+
+	if _, err := root.Stat(slashRel); err != nil {
+		return "", "", fmt.Errorf("access denied or path not found (%q): %w", userPath, err)
+	}
+
+	absTarget := filepath.Join(absBase, filepath.FromSlash(slashRel))
+	if !isSafeSubpath(absBase, absTarget) {
+		return "", "", fmt.Errorf("access denied: path %q escapes root via symlink", userPath)
+	}
+	return slashRel, absTarget, nil
 }

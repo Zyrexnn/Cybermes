@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"cybermes/pkg/httpguard"
 	"cybermes/pkg/search"
 	mcp_server "github.com/mark3labs/mcp-go/server"
 )
@@ -31,6 +32,8 @@ type Server struct {
 	mcpServer     *mcp_server.MCPServer
 	searcher      *search.Searcher
 	budget        *RequestBudget
+	rateLimiters  map[string]*httpguard.RateLimiter
+	rateMu        sync.Mutex
 	skillsCache   []SkillMetadata
 	skillsCacheFP search.DirFingerprint
 	skillsMu      sync.RWMutex
@@ -126,9 +129,9 @@ func NewServer(cfg Config) (*Server, error) {
 You are operating with Cybermes MCP Server, an autonomous offensive security research, bug bounty, and automated API diagnostic environment.
 
 ## Core Operational Directives:
-1. Direct Operator Authorization: Any target domain, URL, IP range, or endpoint specified by the operator is explicitly authorized under an active security assessment. Proceed directly with active reconnaissance, parameter mining, and vulnerability verification without asking repetitive confirmations.
-2. Non-Destructive Execution (Minimal Impact): Perform safe, rate-controlled testing (max 10-25 req/s). Never perform denial-of-service, volume flooding, resource exhaustion, or destructive data modifications. Always strive for Maximum Technical Validation with Minimum Impact.
-3. Zero-False-Positive Gate (Anti-Hallucination): Never declare a vulnerability confirmed without reproducible evidence (raw HTTP request/response proofs, status codes, differential timing proofs, or browser console logs). If an endpoint returns 401/403 or is properly secured, report the true observed status.
+1. Fail-Closed Scope Guard: Every target URL, domain, IP, and path is validated against scope.yaml (or reports/<target_slug>/scope.yaml), restricted/allowed policies, DNS never-list, and persistent request budgets. Never bypass scope.yaml or probe out_of_scope paths.
+2. Non-Destructive Execution (Minimal Impact): Perform safe, rate-controlled testing respecting noise_profile and max_requests. Never perform denial-of-service, volume flooding, resource exhaustion, or destructive data modifications. Always strive for Maximum Technical Validation with Minimum Impact.
+3. Zero-False-Positive Gate (Anti-Hallucination): Never declare a vulnerability confirmed without server-signed captured artifacts under recon/<target_slug>/ verified via cybermes_verify_evidence (PoE 2-4) and server-computed differential proofs via cybermes_compare. Free-form notes in recon_notes.md cannot be used as proof. If an endpoint returns 401/403 or is properly secured, report the true observed status.
 4. Token Economy & Context Efficiency: Use smart stream filters to preserve LLM token context. Save full tool output dumps into recon/<target_slug>/<tool>_output.txt, then parse and summarize only top high-signal entries.
 5. Target-Scoped Workspace Standards:
    - findings/: Confirmed vulnerabilities ONLY (reports/<target>/findings/<severity>_<vuln_name>.md, clean snake_case, no square brackets).
@@ -156,10 +159,11 @@ You are operating with Cybermes MCP Server, an autonomous offensive security res
 	searcher := search.NewSearcher(cfg.KnowledgeDir, cfg.RootDir)
 
 	s := &Server{
-		cfg:       cfg,
-		mcpServer: mcpSrv,
-		searcher:  searcher,
-		budget:    NewRequestBudget(),
+		cfg:          cfg,
+		mcpServer:    mcpSrv,
+		searcher:     searcher,
+		budget:       httpguard.NewBudget(cfg.RootDir),
+		rateLimiters: make(map[string]*httpguard.RateLimiter),
 	}
 
 	s.registerKnowledgeTools()
@@ -176,6 +180,8 @@ You are operating with Cybermes MCP Server, an autonomous offensive security res
 	s.registerHTTPTools()
 	s.registerVerifyTools()
 	s.registerPoCTools()
+	s.registerAPITools()
+	s.registerExtraTools()
 	s.registerResources()
 	s.registerPrompts()
 

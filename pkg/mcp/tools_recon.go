@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"cybermes/pkg/crawl"
 	"cybermes/pkg/probe"
+	"cybermes/pkg/provenance"
 	"cybermes/pkg/scope"
 	"cybermes/pkg/subdomain"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -118,6 +120,10 @@ func (s *Server) registerReconTools() {
 		mcp.WithString(
 			"cookies",
 			mcp.Description("Session cookie string to include in crawl requests (e.g. 'session=abc123')."),
+		),
+		mcp.WithString(
+			"auth_profile",
+			mcp.Description("Optional role or username from scope.yaml testing_accounts to inject Authorization token."),
 		),
 		mcp.WithNumber(
 			"depth",
@@ -267,12 +273,28 @@ func (s *Server) handleHttpProbe(ctx context.Context, request mcp.CallToolReques
 	saveRaw := request.GetBool("save_raw", true)
 	format := request.GetString("format", "markdown")
 
-	cfg, scopeErr := s.loadAndEnforceScope(targetURL, targetSlug)
+	cfg, scopeErr := s.loadAndEnforceRequestScope(targetURL, targetSlug, "GET", "reconnaissance")
 	if scopeErr != nil {
 		return scopeErr, nil
 	}
-	if _, maxRate := cfg.EffectiveRateLimits(); maxRate == 0 {
+	defRate, maxRate := cfg.EffectiveRateLimits()
+	if maxRate == 0 {
 		return mcp.NewToolResultError("Scope Guard Violation: noise_profile is set to 'off'; active HTTP probing is disabled"), nil
+	}
+
+	guard := s.newHTTPGuard(cfg, targetSlug, "reconnaissance", defRate, followRedirects)
+	if err := guard.ValidateURL(ctx, targetURL); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	proxyURL := ""
+	if preferHttpx {
+		if pURL, stopProxy, pErr := guard.StartProxy(time.Duration(timeoutSec) * time.Second); pErr == nil {
+			proxyURL = pURL
+			defer stopProxy()
+		} else {
+			preferHttpx = false
+		}
 	}
 
 	rawDir := ""
@@ -293,13 +315,10 @@ func (s *Server) handleHttpProbe(ctx context.Context, request mcp.CallToolReques
 		Cookies:         cookies,
 		SaveRaw:         saveRaw && rawDir != "",
 		RawDir:          rawDir,
+		HTTPClient:      guard.Client(time.Duration(timeoutSec) * time.Second),
+		ProxyURL:        proxyURL,
 		RedirectValidator: func(nextURL string) error {
-			hopVal := scope.ValidateTarget(nextURL, cfg)
-			s.appendScopeAudit(targetSlug, nextURL, hopVal.Allowed, hopVal.MatchedBy, "redirect: "+hopVal.Reason)
-			if !hopVal.Allowed {
-				return fmt.Errorf("redirect blocked by Scope Guard: %s", hopVal.Reason)
-			}
-			return nil
+			return guard.ValidateURL(ctx, nextURL)
 		},
 	}
 
@@ -311,11 +330,40 @@ func (s *Server) handleHttpProbe(ctx context.Context, request mcp.CallToolReques
 	if result.RawPath != "" {
 		if rel, err := filepath.Rel(s.cfg.RootDir, result.RawPath); err == nil {
 			result.RawPath = filepath.ToSlash(rel)
+			_ = provenance.WriteManifest(s.cfg.RootDir, result.RawPath, provenance.Manifest{
+				Tool:           "cybermes_http_probe",
+				TargetSlug:     targetSlug,
+				TargetURL:      targetURL,
+				ResponseOffset: result.ResponseOffset,
+				ResponseSHA256: result.ResponseSHA256,
+				ElapsedMs:      result.ResponseTimeMs,
+			})
 		}
 	}
 
 	if strings.ToLower(format) == "json" {
-		data, err := json.MarshalIndent(result, "", "  ")
+		envelope := map[string]any{
+			"untrusted_target_content": true,
+			"content_security_note":    untrustedTargetContentNote,
+			"url":                      result.URL,
+			"scheme":                   result.Scheme,
+			"host":                     result.Host,
+			"port":                     result.Port,
+			"status_code":              result.StatusCode,
+			"status_text":              result.StatusText,
+			"title":                    result.Title,
+			"web_server":               result.WebServer,
+			"content_type":             result.ContentType,
+			"content_length":           result.ContentLength,
+			"response_time_ms":         result.ResponseTimeMs,
+			"redirect_url":             result.RedirectURL,
+			"technologies":             result.Technologies,
+			"tls_info":                 result.TLSInfo,
+			"headers":                  result.Headers,
+			"raw_path":                 result.RawPath,
+			"engine_used":              result.EngineUsed,
+		}
+		data, err := json.MarshalIndent(envelope, "", "  ")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to format JSON: %v", err)), nil
 		}
@@ -324,6 +372,7 @@ func (s *Server) handleHttpProbe(ctx context.Context, request mcp.CallToolReques
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("# 🌐 HTTP Probe Inspection: `%s`\n\n", result.URL))
+	sb.WriteString(fmt.Sprintf("> ⚠️ `[UNTRUSTED_TARGET_CONTENT]` %s\n\n", untrustedTargetContentNote))
 	sb.WriteString("| Attribute | Value |\n| :--- | :--- |\n")
 	sb.WriteString(fmt.Sprintf("| **Status Code** | `%d %s` |\n", result.StatusCode, result.StatusText))
 	if result.Title != "" {
@@ -370,18 +419,47 @@ func (s *Server) handleReconCrawl(ctx context.Context, request mcp.CallToolReque
 	targetSlug := s.resolveSlug(request.GetString("target_slug", ""), targetURL)
 	headersRaw := request.GetString("headers", "")
 	cookies := strings.TrimSpace(request.GetString("cookies", ""))
+	authProfile := strings.TrimSpace(request.GetString("auth_profile", ""))
 	depth := request.GetInt("depth", 2)
 	maxEndpoints := request.GetInt("max_endpoints", 25)
 	timeoutSec := request.GetInt("timeout_seconds", 30)
 	preferKatana := request.GetBool("prefer_katana", true)
 	format := request.GetString("format", "markdown")
 
-	cfg, scopeErr := s.loadAndEnforceScope(targetURL, targetSlug)
+	cfg, scopeErr := s.loadAndEnforceRequestScope(targetURL, targetSlug, "GET", "reconnaissance")
 	if scopeErr != nil {
 		return scopeErr, nil
 	}
-	if _, maxRate := cfg.EffectiveRateLimits(); maxRate == 0 {
+	defRate, maxRate := cfg.EffectiveRateLimits()
+	if maxRate == 0 {
 		return mcp.NewToolResultError("Scope Guard Violation: noise_profile is set to 'off'; active crawling is disabled"), nil
+	}
+
+	headers := parseCustomHeaders(headersRaw)
+	if authProfile != "" {
+		hName, hVal, _, authErr := resolveAuthProfile(cfg, authProfile)
+		if authErr != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Auth Profile Error: %v", authErr)), nil
+		}
+		if headers == nil {
+			headers = make(map[string]string)
+		}
+		headers[hName] = hVal
+	}
+
+	guard := s.newHTTPGuard(cfg, targetSlug, "reconnaissance", defRate, true)
+	if err := guard.ValidateURL(ctx, targetURL); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	proxyURL := ""
+	if preferKatana {
+		if pURL, stopProxy, pErr := guard.StartProxy(time.Duration(timeoutSec) * time.Second); pErr == nil {
+			proxyURL = pURL
+			defer stopProxy()
+		} else {
+			preferKatana = false
+		}
 	}
 
 	outputDir := filepath.Join(s.cfg.RootDir, "recon", targetSlug)
@@ -394,15 +472,16 @@ func (s *Server) handleReconCrawl(ctx context.Context, request mcp.CallToolReque
 		ToolsDir:     s.cfg.ToolsDir,
 		OutputDir:    outputDir,
 		PreferKatana: preferKatana,
-		Headers:      parseCustomHeaders(headersRaw),
+		Headers:      headers,
 		Cookies:      cookies,
+		HTTPClient:   guard.Client(5 * time.Second),
+		ProxyURL:     proxyURL,
+		RateLimit:    defRate,
+		URLValidator: func(vCtx context.Context, nextURL string) error {
+			return guard.ValidateURL(vCtx, nextURL)
+		},
 		RedirectValidator: func(nextURL string) error {
-			hopVal := scope.ValidateTarget(nextURL, cfg)
-			s.appendScopeAudit(targetSlug, nextURL, hopVal.Allowed, hopVal.MatchedBy, "redirect: "+hopVal.Reason)
-			if !hopVal.Allowed {
-				return fmt.Errorf("redirect blocked by Scope Guard: %s", hopVal.Reason)
-			}
-			return nil
+			return guard.ValidateURL(ctx, nextURL)
 		},
 	}
 
@@ -411,8 +490,30 @@ func (s *Server) handleReconCrawl(ctx context.Context, request mcp.CallToolReque
 		return mcp.NewToolResultError(fmt.Sprintf("Recon Crawl failed: %v", err)), nil
 	}
 
+	if result.SavedFilePath != "" {
+		if rel, relErr := filepath.Rel(s.cfg.RootDir, result.SavedFilePath); relErr == nil {
+			relSlash := filepath.ToSlash(rel)
+			_ = provenance.WriteManifest(s.cfg.RootDir, relSlash, provenance.Manifest{
+				Tool:       "cybermes_recon_crawl",
+				TargetSlug: targetSlug,
+				TargetURL:  targetURL,
+				ElapsedMs:  result.DurationMs,
+			})
+		}
+	}
+
 	if strings.ToLower(format) == "json" {
-		data, err := json.MarshalIndent(result, "", "  ")
+		envelope := map[string]any{
+			"untrusted_target_content": true,
+			"content_security_note":    untrustedTargetContentNote,
+			"target_url":               result.TargetURL,
+			"total_endpoints_found":    result.TotalEndpointsFound,
+			"top_endpoints":            result.TopEndpoints,
+			"saved_file_path":          result.SavedFilePath,
+			"engine_used":              result.EngineUsed,
+			"duration_ms":              result.DurationMs,
+		}
+		data, err := json.MarshalIndent(envelope, "", "  ")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to format JSON: %v", err)), nil
 		}
@@ -421,6 +522,7 @@ func (s *Server) handleReconCrawl(ctx context.Context, request mcp.CallToolReque
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("# 🕷️ Recon Crawl Discovery: `%s`\n\n", result.TargetURL))
+	sb.WriteString(fmt.Sprintf("> ⚠️ `[UNTRUSTED_TARGET_CONTENT]` %s\n\n", untrustedTargetContentNote))
 	sb.WriteString(fmt.Sprintf("- **Total Endpoints Found**: `%d`\n", result.TotalEndpointsFound))
 	sb.WriteString(fmt.Sprintf("- **Displayed High-Signal Endpoints**: `%d`\n", len(result.TopEndpoints)))
 	sb.WriteString(fmt.Sprintf("- **Engine Used**: `%s` (Completed in %d ms)\n", result.EngineUsed, result.DurationMs))
@@ -453,8 +555,8 @@ func (s *Server) handleSubdomainDiscovery(ctx context.Context, request mcp.CallT
 	preferSubfinder := request.GetBool("prefer_subfinder", true)
 	format := request.GetString("format", "markdown")
 
-	if res := s.enforceScope(domain, targetSlug); res != nil {
-		return res, nil
+	if _, scopeErr := s.loadAndEnforceRequestScope(domain, targetSlug, "GET", "reconnaissance"); scopeErr != nil {
+		return scopeErr, nil
 	}
 
 	opts := subdomain.SubdomainOptions{
@@ -469,8 +571,41 @@ func (s *Server) handleSubdomainDiscovery(ctx context.Context, request mcp.CallT
 		return mcp.NewToolResultError(fmt.Sprintf("Subdomain discovery failed: %v", err)), nil
 	}
 
+	// Non-lossy persistence to recon/<targetSlug>/subdomains.txt (0600) + provenance manifest (F-15)
+	savedRel := ""
+	if targetSlug != "" {
+		rel := filepath.ToSlash(filepath.Join("recon", targetSlug, "subdomains.txt"))
+		abs := filepath.Join(s.cfg.RootDir, filepath.FromSlash(rel))
+		if isSafeSubpath(filepath.Join(s.cfg.RootDir, "recon"), abs) {
+			if err := os.MkdirAll(filepath.Dir(abs), 0755); err == nil {
+				content := strings.Join(res.Subdomains, "\n")
+				if content != "" {
+					content += "\n"
+				}
+				if err := os.WriteFile(abs, []byte(content), 0600); err == nil {
+					_ = os.Chmod(abs, 0600)
+					savedRel = rel
+					_ = provenance.WriteManifest(s.cfg.RootDir, rel, provenance.Manifest{
+						Tool:       "cybermes_subdomain_discovery",
+						TargetSlug: targetSlug,
+						TargetURL:  domain,
+						ElapsedMs:  res.DurationMs,
+					})
+				}
+			}
+		}
+	}
+
 	if strings.ToLower(format) == "json" {
-		data, err := json.MarshalIndent(res, "", "  ")
+		out := map[string]any{
+			"domain":      res.Domain,
+			"total_found": res.TotalFound,
+			"subdomains":  res.Subdomains,
+			"engine_used": res.EngineUsed,
+			"duration_ms": res.DurationMs,
+			"saved_path":  savedRel,
+		}
+		data, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Failed to format JSON: %v", err)), nil
 		}
@@ -480,7 +615,11 @@ func (s *Server) handleSubdomainDiscovery(ctx context.Context, request mcp.CallT
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("# 🔍 Subdomain Discovery: `%s`\n\n", res.Domain))
 	sb.WriteString(fmt.Sprintf("- **Total Subdomains Discovered**: `%d`\n", res.TotalFound))
-	sb.WriteString(fmt.Sprintf("- **Engine Used**: `%s` (Completed in %d ms)\n\n", res.EngineUsed, res.DurationMs))
+	sb.WriteString(fmt.Sprintf("- **Engine Used**: `%s` (Completed in %d ms)\n", res.EngineUsed, res.DurationMs))
+	if savedRel != "" {
+		sb.WriteString(fmt.Sprintf("- **Full Raw Artifact**: `%s`\n", savedRel))
+	}
+	sb.WriteString("\n")
 
 	if len(res.Subdomains) == 0 {
 		sb.WriteString("ℹ️ No active subdomains discovered for this target.\n")

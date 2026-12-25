@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"cybermes/pkg/apiingest"
+	"cybermes/pkg/provenance"
 	"cybermes/pkg/report"
 	"cybermes/pkg/verify"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -161,8 +166,12 @@ func (s *Server) registerReportsTools() {
 			mcp.Description("Optional HTTP method (e.g. 'GET', 'POST'). Extracted automatically from endpoint prefix if omitted."),
 		),
 		mcp.WithString(
+			"vuln_class",
+			mcp.Description("Optional vulnerability class (e.g. 'idor', 'sqli', 'xss', 'ssrf', 'auth_bypass') included in dedup fingerprint so distinct classes on the same endpoint are not merged."),
+		),
+		mcp.WithString(
 			"artifact_path",
-			mcp.Description("Workspace-relative path to the raw artifact proving this finding (under recon/ or reports/). Required for severity >= medium."),
+			mcp.Description("Workspace-relative path to the provenanced raw artifact proving this finding (under recon/<target_slug>/). Required for severity >= medium."),
 		),
 		mcp.WithString(
 			"artifact_sha256",
@@ -173,10 +182,13 @@ func (s *Server) registerReportsTools() {
 			mcp.WithStringItems(),
 			mcp.Description("Specific verbatim quotes (>=8 chars, non-generic) from artifact_path proving the vulnerability. Required for severity >= medium."),
 		),
-		mcp.WithBoolean(
-			"has_differential",
-			mcp.Description("Set to true if differential proof (baseline vs exploit, account A vs B, or timing) has been confirmed."),
-			mcp.DefaultBool(false),
+		mcp.WithString(
+			"baseline_artifact",
+			mcp.Description("Optional workspace-relative path to a provenanced baseline capture under recon/<target_slug>/ for server-computed differential proof (PoE 4)."),
+		),
+		mcp.WithString(
+			"probe_artifact",
+			mcp.Description("Optional workspace-relative path to the provenanced probe/exploit capture under recon/<target_slug>/ (defaults to artifact_path when baseline_artifact is set)."),
 		),
 		mcp.WithString(
 			"confidence_rationale",
@@ -211,6 +223,10 @@ func (s *Server) registerReportsTools() {
 			mcp.Description("Tested endpoint path or URL (e.g. '/api/invoices/{id}')."),
 		),
 		mcp.WithString(
+			"role",
+			mcp.Description("Optional testing role (e.g. 'anonymous', 'user_a', 'admin'). Defaults to 'default'."),
+		),
+		mcp.WithString(
 			"status",
 			mcp.Required(),
 			mcp.Description("Coverage outcome: 'tested_clean', 'finding_confirmed', 'blocked', or 'inconclusive'."),
@@ -232,11 +248,86 @@ func (s *Server) registerReportsTools() {
 		),
 	)
 
+	frontierTool := mcp.NewTool(
+		"cybermes_coverage_frontier",
+		mcp.WithDescription("Compute the remaining uncovered cells in the vuln_class × endpoint × role testing grid from reports/<target_slug>/coverage.json and discovered recon endpoints."),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(false),
+		mcp.WithString(
+			"target_slug",
+			mcp.Required(),
+			mcp.Description("Target slug directory in reports/ (e.g. 'example_com')."),
+		),
+		mcp.WithArray(
+			"endpoints",
+			mcp.WithStringItems(),
+			mcp.Description("Optional list of endpoints to evaluate. If omitted, auto-loaded from recon/<target_slug>/api_inventory.json and katana.txt."),
+		),
+		mcp.WithArray(
+			"vuln_classes",
+			mcp.WithStringItems(),
+			mcp.Description("Optional list of vulnerability classes (defaults to idor, auth_bypass, sqli, xss, ssrf)."),
+		),
+		mcp.WithArray(
+			"roles",
+			mcp.WithStringItems(),
+			mcp.Description("Optional list of roles (defaults to ['default'])."),
+		),
+		mcp.WithString(
+			"format",
+			mcp.Description("Output format: 'json' (default) or 'markdown'."),
+			mcp.Enum("json", "markdown"),
+			mcp.DefaultString("json"),
+		),
+	)
+
+	retestTool := mcp.NewTool(
+		"cybermes_retest_finding",
+		mcp.WithDescription("Re-execute a scope-guarded HTTP probe for a previously recorded finding, save a fresh provenanced capture to recon/<target_slug>/retest_*.txt, and determine whether the vulnerability is 'still_vulnerable' or 'fixed'."),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithOpenWorldHintAnnotation(true),
+		mcp.WithString(
+			"target_slug",
+			mcp.Required(),
+			mcp.Description("Target slug directory in reports/."),
+		),
+		mcp.WithString(
+			"finding_file",
+			mcp.Required(),
+			mcp.Description("Filename inside reports/<target_slug>/findings/ (e.g. 'high_idor_invoice.md')."),
+		),
+		mcp.WithString(
+			"target_url",
+			mcp.Description("Full URL to retest (required if the finding endpoint is a relative path without scheme/host)."),
+		),
+		mcp.WithArray(
+			"expected_quotes",
+			mcp.WithStringItems(),
+			mcp.Description("Specific verbatim quotes indicating the vulnerability is still present."),
+		),
+		mcp.WithString(
+			"auth_profile",
+			mcp.Description("Optional auth_profile from scope.yaml testing_accounts."),
+		),
+		mcp.WithString(
+			"format",
+			mcp.Description("Output format: 'json' (default) or 'markdown'."),
+			mcp.Enum("json", "markdown"),
+			mcp.DefaultString("json"),
+		),
+	)
+
 	s.mcpServer.AddTool(aggTool, s.handleAggregateReport)
 	s.mcpServer.AddTool(pdfTool, s.handleGeneratePDF)
 	s.mcpServer.AddTool(listFindingsTool, s.handleListFindings)
 	s.mcpServer.AddTool(createFindingTool, s.handleRecordFinding)
 	s.mcpServer.AddTool(coverageTool, s.handleRecordCoverage)
+	s.mcpServer.AddTool(frontierTool, s.handleCoverageFrontier)
+	s.mcpServer.AddTool(retestTool, s.handleRetestFinding)
 }
 
 func (s *Server) handleAggregateReport(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -373,7 +464,7 @@ func (s *Server) handleListFindings(ctx context.Context, request mcp.CallToolReq
 		return mcp.NewToolResultError(fmt.Sprintf("Report directory for target '%s' does not exist.", targetSlug)), nil
 	}
 
-	summary, err := report.AggregateTarget(targetDir)
+	findings, err := report.ListFindingsReadOnly(targetDir)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("Failed to parse findings for '%s': %v", targetSlug, err)), nil
 	}
@@ -392,14 +483,14 @@ func (s *Server) handleListFindings(ctx context.Context, request mcp.CallToolReq
 		}
 	}
 
-	total := len(summary.Findings)
+	total := len(findings)
 	var page []*report.FindingMeta
 	if offset < total {
 		end := offset + limit
 		if end > total {
 			end = total
 		}
-		page = summary.Findings[offset:end]
+		page = findings[offset:end]
 	} else {
 		page = []*report.FindingMeta{}
 	}
@@ -509,10 +600,11 @@ func (s *Server) handleRecordFinding(ctx context.Context, request mcp.CallToolRe
 	if methodArg == "" {
 		methodArg, _ = report.ExtractMethodAndEndpoint("", endpoint)
 	}
+	vulnClassArg := strings.ToLower(strings.TrimSpace(request.GetString("vuln_class", "")))
 
-	// Deduplication gate: 3-axis SHA-256 fingerprint (method + normalized path + sorted params)
+	// Deduplication gate: 4-axis SHA-256 fingerprint (method + normalized path + sorted params + vuln_class)
 	// with fallback to legacy title+endpoint key.
-	if dupPath, err := report.FindDuplicateByFingerprint(findingsDir, methodArg, endpoint); err == nil && dupPath != "" {
+	if dupPath, err := report.FindDuplicateByFingerprintWithClass(findingsDir, methodArg, endpoint, vulnClassArg); err == nil && dupPath != "" {
 		rel, _ := filepath.Rel(s.cfg.RootDir, dupPath)
 		return mcp.NewToolResultText(fmt.Sprintf("Finding already recorded (fingerprint match), skipping duplicate:\n- **Existing File**: `%s`\n- **Target**: `%s`\n- **Summary**: `reports/%s/SUMMARY.md`",
 			rel, targetSlug, targetSlug)), nil
@@ -539,12 +631,14 @@ func (s *Server) handleRecordFinding(ctx context.Context, request mcp.CallToolRe
 	}
 
 	// Evidence Verification Gate (PoE 0-4):
-	// medium, high, critical MUST pass verify.VerifyArtifact with Verified == true (PoE >= 2).
+	// medium, high, critical MUST pass verify.VerifyArtifact with Verified == true (PoE >= 2)
+	// and a valid server-signed provenance manifest under recon/<target_slug>/.
 	// low may be recorded without artifact/quotes (marked poe_level <= 1, unverified).
 	artifactPath := strings.TrimSpace(request.GetString("artifact_path", ""))
 	artifactSHA := strings.TrimSpace(request.GetString("artifact_sha256", ""))
 	evidenceQuotes := extractStringListArg(request, "evidence_quotes")
-	hasDiff := request.GetBool("has_differential", false)
+	baselineArtifact := strings.TrimSpace(request.GetString("baseline_artifact", ""))
+	probeArtifact := strings.TrimSpace(request.GetString("probe_artifact", ""))
 	confRationale := strings.TrimSpace(request.GetString("confidence_rationale", ""))
 	counterevidence := strings.TrimSpace(request.GetString("counterevidence", ""))
 
@@ -558,30 +652,31 @@ func (s *Server) handleRecordFinding(ctx context.Context, request mcp.CallToolRe
 		if artifactPath == "" || len(evidenceQuotes) == 0 {
 			if requiresVerification {
 				return mcp.NewToolResultError(fmt.Sprintf(
-					"Evidence Verification Gate Rejected (%s): findings with severity >= medium require a valid 'artifact_path' (under recon/%s/ or reports/%s/evidence/) and specific 'evidence_quotes' verified via cybermes_verify_evidence. Log unverified observations via 'cybermes_record_evidence' into 'evidence/recon_notes.md'.",
-					strings.ToUpper(severity), targetSlug, targetSlug,
+					"Evidence Verification Gate Rejected (%s): findings with severity >= medium require a valid provenanced 'artifact_path' (under recon/%s/) and specific 'evidence_quotes' verified via cybermes_verify_evidence. Log unverified observations via 'cybermes_record_evidence' into 'evidence/recon_notes.md'.",
+					strings.ToUpper(severity), targetSlug,
 				)), nil
 			}
 		} else {
-			// Enforce per-target artifact isolation: artifact_path MUST belong to this targetSlug
+			// Enforce per-target artifact isolation: artifact_path MUST belong to recon/<targetSlug>/ (never reports/evidence)
 			if filepath.IsAbs(artifactPath) {
 				return mcp.NewToolResultError("Evidence Verification Gate Rejected: artifact_path must be relative to workspace root"), nil
 			}
 			absArt := filepath.Join(s.cfg.RootDir, filepath.Clean(artifactPath))
 			reconSlugBase := filepath.Join(s.cfg.RootDir, "recon", targetSlug)
-			reportsEvBase := filepath.Join(s.cfg.RootDir, "reports", targetSlug, "evidence")
-			if !isSafeSubpath(reconSlugBase, absArt) && !isSafeSubpath(reportsEvBase, absArt) {
+			if !isSafeSubpath(reconSlugBase, absArt) {
 				return mcp.NewToolResultError(fmt.Sprintf(
-					"Evidence Verification Gate Rejected (%s): artifact_path '%s' does not belong to target_slug '%s' (must reside under recon/%s/ or reports/%s/evidence/).",
-					strings.ToUpper(severity), artifactPath, targetSlug, targetSlug, targetSlug,
+					"Evidence Verification Gate Rejected (%s): artifact_path '%s' does not belong to target_slug '%s' (must reside under recon/%s/; free-form notes under reports/ cannot be used as proof).",
+					strings.ToUpper(severity), artifactPath, targetSlug, targetSlug,
 				)), nil
 			}
 
 			vRes, vErr := verify.VerifyArtifact(s.cfg.RootDir, verify.EvidenceRequest{
-				ArtifactPath:    artifactPath,
-				ExpectedSHA256:  artifactSHA,
-				Quotes:          evidenceQuotes,
-				HasDifferential: hasDiff,
+				ArtifactPath:     artifactPath,
+				ExpectedSHA256:   artifactSHA,
+				Quotes:           evidenceQuotes,
+				BaselineArtifact: baselineArtifact,
+				ProbeArtifact:    probeArtifact,
+				TargetSlug:       targetSlug,
 			})
 			if vErr != nil {
 				if requiresVerification {
@@ -621,6 +716,9 @@ func (s *Server) handleRecordFinding(ctx context.Context, request mcp.CallToolRe
 	doc.WriteString(fmt.Sprintf("severity: %s\n", strings.ToUpper(severity)))
 	if methodArg != "" {
 		doc.WriteString(fmt.Sprintf("method: %s\n", methodArg))
+	}
+	if vulnClassArg != "" {
+		doc.WriteString(fmt.Sprintf("vuln_class: %s\n", vulnClassArg))
 	}
 	doc.WriteString(fmt.Sprintf("poe_level: %d\n", poeLevel))
 	doc.WriteString(fmt.Sprintf("verification_status: %s\n", verificationStatus))
@@ -672,7 +770,7 @@ func (s *Server) handleRecordFinding(ctx context.Context, request mcp.CallToolRe
 
 	// Update .finding_index.json for O(1) fingerprint deduplication
 	if idx, idxErr := report.LoadFindingIndex(findingsDir); idxErr == nil {
-		idx[report.FindingFingerprint(methodArg, endpoint)] = filepath.Base(findingFilePath)
+		idx[report.FindingFingerprintWithClass(methodArg, endpoint, vulnClassArg)] = filepath.Base(findingFilePath)
 		_ = report.SaveFindingIndex(findingsDir, idx)
 	}
 
@@ -703,6 +801,7 @@ func (s *Server) handleRecordCoverage(ctx context.Context, request mcp.CallToolR
 	if endpoint == "" {
 		return mcp.NewToolResultError("Missing required parameter: 'endpoint'"), nil
 	}
+	role := strings.ToLower(strings.TrimSpace(request.GetString("role", "")))
 	status := strings.ToLower(strings.TrimSpace(request.GetString("status", "")))
 	if !allowedCoverageStatuses[status] {
 		return mcp.NewToolResultError(fmt.Sprintf("Invalid coverage status %q: expected tested_clean, finding_confirmed, blocked, or inconclusive", status)), nil
@@ -731,6 +830,7 @@ func (s *Server) handleRecordCoverage(ctx context.Context, request mcp.CallToolR
 	entries, err := report.UpsertCoverage(targetDir, report.CoverageEntry{
 		VulnClass:    vulnClass,
 		Endpoint:     endpoint,
+		Role:         role,
 		Status:       status,
 		Notes:        notes,
 		EvidencePath: evidencePath,
@@ -755,4 +855,260 @@ func (s *Server) handleRecordCoverage(ctx context.Context, request mcp.CallToolR
 
 	return mcp.NewToolResultText(fmt.Sprintf("Coverage recorded:\n- **Target**: `%s`\n- **Vuln Class**: `%s`\n- **Endpoint**: `%s`\n- **Status**: `%s`\n- **Ledger**: `reports/%s/coverage.json` (%d total entries)",
 		targetSlug, vulnClass, endpoint, status, targetSlug, len(entries))), nil
+}
+
+func (s *Server) handleCoverageFrontier(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	targetSlug := sanitizeSlug(request.GetString("target_slug", ""))
+	if targetSlug == "" {
+		return mcp.NewToolResultError("Missing required parameter: 'target_slug'"), nil
+	}
+	endpoints := extractStringListArg(request, "endpoints")
+	vulnClasses := extractStringListArg(request, "vuln_classes")
+	roles := extractStringListArg(request, "roles")
+	format := strings.ToLower(strings.TrimSpace(request.GetString("format", "json")))
+
+	if len(endpoints) == 0 {
+		// Auto-discover endpoints from recon/<slug>/api_inventory.json and katana.txt
+		invPath := filepath.Join(s.cfg.RootDir, "recon", targetSlug, "api_inventory.json")
+		if raw, err := os.ReadFile(invPath); err == nil {
+			var inv apiingest.APIInventory
+			if json.Unmarshal(raw, &inv) == nil {
+				for _, ep := range inv.Endpoints {
+					if ep.Path != "" {
+						endpoints = append(endpoints, ep.Path)
+					}
+				}
+			}
+		}
+		katanaPath := filepath.Join(s.cfg.RootDir, "recon", targetSlug, "katana.txt")
+		if raw, err := os.ReadFile(katanaPath); err == nil {
+			for _, line := range strings.Split(string(raw), "\n") {
+				if l := strings.TrimSpace(line); l != "" {
+					endpoints = append(endpoints, l)
+				}
+			}
+		}
+	}
+
+	targetDir := filepath.Join(s.cfg.ReportsDir, targetSlug)
+	frontier, err := report.ComputeCoverageFrontier(targetDir, endpoints, vulnClasses, roles)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to compute coverage frontier: %v", err)), nil
+	}
+
+	if format == "markdown" {
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("# 🗺️ Coverage Frontier: `%s`\n\n", targetSlug))
+		sb.WriteString(fmt.Sprintf("- **Total Grid Cells**: `%d` | **Covered**: `%d` | **Open**: `%d` (`%.1f%%`)\n",
+			frontier.TotalCells, frontier.CoveredCells, frontier.OpenCount, frontier.CompletionPercent))
+		sb.WriteString(fmt.Sprintf("- **Gate Ready**: `%v`\n\n", frontier.GateReady))
+		if len(frontier.OpenCells) > 0 {
+			sb.WriteString("| Endpoint | Vuln Class | Role |\n| :--- | :--- | :--- |\n")
+			limit := len(frontier.OpenCells)
+			if limit > 50 {
+				limit = 50
+			}
+			for _, cell := range frontier.OpenCells[:limit] {
+				sb.WriteString(fmt.Sprintf("| `%s` | `%s` | `%s` |\n", cell.Endpoint, cell.VulnClass, cell.Role))
+			}
+		}
+		return mcp.NewToolResultText(sb.String()), nil
+	}
+
+	data, _ := json.MarshalIndent(frontier, "", "  ")
+	return mcp.NewToolResultText(string(data)), nil
+}
+
+func (s *Server) handleRetestFinding(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	targetSlug := sanitizeSlug(request.GetString("target_slug", ""))
+	if targetSlug == "" {
+		return mcp.NewToolResultError("Missing required parameter: 'target_slug'"), nil
+	}
+	findingFile := filepath.Base(strings.TrimSpace(request.GetString("finding_file", "")))
+	if findingFile == "" || findingFile == "." || findingFile == ".." {
+		return mcp.NewToolResultError("Missing or invalid 'finding_file'"), nil
+	}
+	targetURL := strings.TrimSpace(request.GetString("target_url", ""))
+	expectedQuotes := extractStringListArg(request, "expected_quotes")
+	authProfile := strings.TrimSpace(request.GetString("auth_profile", ""))
+	format := strings.ToLower(strings.TrimSpace(request.GetString("format", "json")))
+
+	findingsDir := filepath.Join(s.cfg.ReportsDir, targetSlug, "findings")
+	findingPath := filepath.Join(findingsDir, findingFile)
+	if !isSafeSubpath(findingsDir, findingPath) {
+		return mcp.NewToolResultError("Access Denied: finding_file escapes target findings directory"), nil
+	}
+
+	meta, err := report.ParseFindingFile(findingPath)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to parse finding %q: %v", findingFile, err)), nil
+	}
+
+	method, ep := report.ExtractMethodAndEndpoint(meta.Method, meta.Endpoint)
+	if method == "" {
+		method = http.MethodGet
+	}
+	if targetURL == "" {
+		if strings.HasPrefix(ep, "http://") || strings.HasPrefix(ep, "https://") {
+			targetURL = ep
+		} else {
+			return mcp.NewToolResultError("target_url is required when finding endpoint is a relative path"), nil
+		}
+	}
+
+	cfg, scopeErr := s.loadAndEnforceRequestScope(targetURL, targetSlug, method, "vulnerability_testing")
+	if scopeErr != nil {
+		return scopeErr, nil
+	}
+	defRate, maxRate := cfg.EffectiveRateLimits()
+	if maxRate == 0 {
+		return mcp.NewToolResultError("Scope Guard Violation: noise_profile is set to 'off'"), nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, nil)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Invalid target_url: %v", err)), nil
+	}
+	req.Header.Set("User-Agent", "Cybermes-Retest/3.5 (Authorized Security Assessment)")
+	var authHeaderName, authHeaderVal, authTokenEnv string
+	if authProfile != "" {
+		hName, hVal, envKey, aErr := resolveAuthProfile(cfg, authProfile)
+		if aErr != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Auth Profile Error: %v", aErr)), nil
+		}
+		authHeaderName = hName
+		authHeaderVal = hVal
+		authTokenEnv = envKey
+		req.Header.Set(hName, hVal)
+	}
+
+	guard := s.newHTTPGuard(cfg, targetSlug, "vulnerability_testing", defRate, false)
+	start := time.Now()
+	resp, err := guard.Client(15 * time.Second).Do(req)
+	elapsedMs := time.Since(start).Milliseconds()
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Retest request failed: %s", redactAuthSecret(err.Error(), authHeaderVal, authTokenEnv))), nil
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+
+	// Save provenanced retest capture under recon/<targetSlug>/retest_*.txt (0600)
+	retestRel := filepath.ToSlash(filepath.Join("recon", targetSlug, uniqueRawFilename("retest", "txt")))
+	retestAbs := filepath.Join(s.cfg.RootDir, filepath.FromSlash(retestRel))
+	if err := os.MkdirAll(filepath.Dir(retestAbs), 0755); err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to create recon dir: %v", err)), nil
+	}
+
+	var rawBuf strings.Builder
+	rawBuf.WriteString(fmt.Sprintf("%s %s HTTP/1.1\nHost: %s\n", req.Method, req.URL.RequestURI(), req.URL.Host))
+	reqKeys := make([]string, 0, len(req.Header))
+	for k := range req.Header {
+		reqKeys = append(reqKeys, k)
+	}
+	sort.Strings(reqKeys)
+	for _, k := range reqKeys {
+		valStr := strings.Join(req.Header[k], ", ")
+		if authHeaderName != "" && strings.EqualFold(k, authHeaderName) {
+			valStr = fmt.Sprintf("[REDACTED:%s]", authTokenEnv)
+		} else if strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "Cookie") {
+			valStr = "[REDACTED]"
+		}
+		rawBuf.WriteString(fmt.Sprintf("%s: %s\n", k, valStr))
+	}
+	reqPart := rawBuf.String()
+	rawBuf.WriteString("\n--- RESPONSE ---\n")
+	respOffset := int64(rawBuf.Len())
+	var respBuf strings.Builder
+	respBuf.WriteString(fmt.Sprintf("%s %d %s\n", resp.Proto, resp.StatusCode, http.StatusText(resp.StatusCode)))
+	respKeys := make([]string, 0, len(resp.Header))
+	for k := range resp.Header {
+		respKeys = append(respKeys, k)
+	}
+	sort.Strings(respKeys)
+	for _, k := range respKeys {
+		respBuf.WriteString(fmt.Sprintf("%s: %s\n", k, strings.Join(resp.Header[k], ", ")))
+	}
+	respBuf.WriteString("\n")
+	respBuf.Write(bodyBytes)
+	respPart := respBuf.String()
+	rawBuf.WriteString(respPart)
+
+	if err := os.WriteFile(retestAbs, []byte(rawBuf.String()), 0600); err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to save retest artifact: %v", err)), nil
+	}
+	_ = os.Chmod(retestAbs, 0600)
+	_ = provenance.WriteManifest(s.cfg.RootDir, retestRel, provenance.Manifest{
+		Tool:           "cybermes_retest_finding",
+		TargetSlug:     targetSlug,
+		TargetURL:      targetURL,
+		RequestSHA256:  provenance.HashBytes([]byte(reqPart)),
+		ResponseSHA256: provenance.HashBytes([]byte(respPart)),
+		ResponseOffset: respOffset,
+		ElapsedMs:      elapsedMs,
+	})
+
+	// Never fail open as "fixed" when neither quote verification nor artifact comparison succeeded (I-3).
+	verdict := "inconclusive"
+	reason := fmt.Sprintf("Retest returned HTTP %d, but neither expected_quotes nor a valid provenanced original artifact was available for comparison.", resp.StatusCode)
+	var compareRes *verify.CompareResult
+
+	if len(expectedQuotes) > 0 {
+		vRes, vErr := verify.VerifyArtifact(s.cfg.RootDir, verify.EvidenceRequest{
+			ArtifactPath: retestRel,
+			Quotes:       expectedQuotes,
+			TargetSlug:   targetSlug,
+		})
+		if vErr != nil {
+			verdict = "inconclusive"
+			reason = fmt.Sprintf("Retest verification error: %v", vErr)
+		} else if vRes.Verified && vRes.PoELevel >= 2 {
+			verdict = "still_vulnerable"
+			reason = fmt.Sprintf("Expected vulnerability quote(s) still present in retest response (PoE %d/4).", vRes.PoELevel)
+		} else {
+			verdict = "fixed"
+			reason = fmt.Sprintf("Retest returned HTTP %d without matching expected vulnerability quote(s).", resp.StatusCode)
+		}
+	} else if meta.ArtifactPath != "" {
+		cmp, cmpErr := verify.CompareArtifacts(s.cfg.RootDir, meta.ArtifactPath, retestRel, verify.CompareOptions{TargetSlug: targetSlug})
+		if cmpErr != nil {
+			verdict = "inconclusive"
+			reason = fmt.Sprintf("Unable to compare against original artifact (%s): %v", meta.ArtifactPath, cmpErr)
+		} else {
+			compareRes = cmp
+			if cmp.Verdict == "idempotent" {
+				verdict = "still_vulnerable"
+				reason = "Retest response is idempotent with the original vulnerable capture."
+			} else {
+				verdict = "fixed"
+				reason = fmt.Sprintf("Retest response diverged from original capture (%s: %s).", cmp.Verdict, cmp.Summary)
+			}
+		}
+	}
+
+	out := map[string]any{
+		"target_slug":        targetSlug,
+		"finding_file":       findingFile,
+		"finding_title":      meta.Title,
+		"verdict":            verdict,
+		"status_code":        resp.StatusCode,
+		"elapsed_ms":         elapsedMs,
+		"retest_artifact":    retestRel,
+		"original_artifact":  meta.ArtifactPath,
+		"compare":            compareRes,
+		"reason":             reason,
+	}
+
+	if format == "markdown" {
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("# 🔁 Retest Verdict: `%s`\n\n", verdict))
+		sb.WriteString(fmt.Sprintf("- **Finding**: %s (`%s`)\n", meta.Title, findingFile))
+		sb.WriteString(fmt.Sprintf("- **Status Code**: `%d` (`%d ms`)\n", resp.StatusCode, elapsedMs))
+		sb.WriteString(fmt.Sprintf("- **Retest Artifact**: `%s`\n", retestRel))
+		sb.WriteString(fmt.Sprintf("- **Reason**: %s\n", reason))
+		return mcp.NewToolResultText(sb.String()), nil
+	}
+
+	data, _ := json.MarshalIndent(out, "", "  ")
+	return mcp.NewToolResultText(string(data)), nil
 }

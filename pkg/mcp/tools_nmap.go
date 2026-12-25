@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"cybermes/pkg/nmap"
+	"cybermes/pkg/scope"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -89,8 +90,8 @@ func (s *Server) handleNmapScan(ctx context.Context, request mcp.CallToolRequest
 	preferNmap := request.GetBool("prefer_nmap", true)
 	format := request.GetString("format", "markdown")
 
-	// Scope Guard check (unified fail-closed helper) + noise_profile rate cap
-	cfg, scopeErr := s.loadAndEnforceScope(target, targetSlug)
+	// Scope Guard check (unified fail-closed helper) + restricted/allowed + DNS/IP check + budget
+	cfg, scopeErr := s.loadAndEnforceRequestScope(target, targetSlug, "GET", "reconnaissance")
 	if scopeErr != nil {
 		return scopeErr, nil
 	}
@@ -99,6 +100,14 @@ func (s *Server) handleNmapScan(ctx context.Context, request mcp.CallToolRequest
 		return mcp.NewToolResultError("Scope Guard Violation: noise_profile is set to 'off'; active port scanning is disabled"), nil
 	}
 	rateLimit := normalizeRateLimit(requestedRate, defRate, maxRate)
+	resolved := scope.ResolveAndValidate(ctx, target, cfg, nil)
+	s.appendScopeAudit(targetSlug, target, resolved.Allowed, resolved.Rule, resolved.Reason)
+	if !resolved.Allowed {
+		return mcp.NewToolResultError(fmt.Sprintf("Scope Guard Violation: %s", resolved.Reason)), nil
+	}
+	if _, ok := s.budget.Allow(targetSlug, cfg.MaxRequests); !ok {
+		return mcp.NewToolResultError(fmt.Sprintf("Request Budget Exceeded: target '%s' reached max_requests limit (%d)", targetSlug, cfg.MaxRequests)), nil
+	}
 
 	reconDir := filepath.Join(s.cfg.RootDir, "recon", targetSlug)
 
