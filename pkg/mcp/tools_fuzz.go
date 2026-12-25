@@ -18,6 +18,10 @@ func (s *Server) registerFuzzTools() {
 	fuzzTool := mcp.NewTool(
 		"cybermes_fuzz_endpoints",
 		mcp.WithDescription("Fuzz web application routes, hidden endpoints, and API paths using ffuf or native concurrent Go worker pool with rate limiting and Scope Guard enforcement."),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithString(
 			"target_url",
 			mcp.Required(),
@@ -90,7 +94,7 @@ func (s *Server) handleFuzzEndpoints(ctx context.Context, request mcp.CallToolRe
 	statusCodesRaw := strings.TrimSpace(request.GetString("status_codes", "200,204,301,302,307,401,403,405"))
 	headersRaw := request.GetString("headers", "")
 	cookies := strings.TrimSpace(request.GetString("cookies", ""))
-	rateLimit := normalizeRateLimit(request.GetInt("rate_limit", 10), 10, 25)
+	requestedRate := request.GetInt("rate_limit", 0)
 	timeoutSec := request.GetInt("timeout_seconds", 30)
 	preferFfuf := request.GetBool("prefer_ffuf", true)
 	displayLimit := request.GetInt("max_results", 30)
@@ -99,9 +103,15 @@ func (s *Server) handleFuzzEndpoints(ctx context.Context, request mcp.CallToolRe
 	}
 	format := request.GetString("format", "markdown")
 
-	if res := s.enforceScope(targetURL, targetSlug); res != nil {
-		return res, nil
+	cfg, scopeErr := s.loadAndEnforceScope(targetURL, targetSlug)
+	if scopeErr != nil {
+		return scopeErr, nil
 	}
+	defRate, maxRate := cfg.EffectiveRateLimits()
+	if maxRate == 0 {
+		return mcp.NewToolResultError("Scope Guard Violation: noise_profile is set to 'off'; active fuzzing is disabled"), nil
+	}
+	rateLimit := normalizeRateLimit(requestedRate, defRate, maxRate)
 
 	var extensions []string
 	if extensionsRaw != "" {

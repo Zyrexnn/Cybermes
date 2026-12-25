@@ -52,6 +52,7 @@ func (s *Server) registerHTTPTools() {
 		mcp.WithDestructiveHintAnnotation(true),
 		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithOpenWorldHintAnnotation(true),
+		mcp.WithOutputSchema[httpRequestResponse](),
 		mcp.WithString(
 			"url",
 			mcp.Required(),
@@ -152,17 +153,13 @@ func (s *Server) handleHTTPRequest(ctx context.Context, request mcp.CallToolRequ
 	}
 	format := strings.ToLower(strings.TrimSpace(request.GetString("format", "markdown")))
 
-	// 1. Fail-closed Scope Guard check
-	cfg, _, err := scope.FindScopeConfig(s.cfg.RootDir, targetSlug)
-	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("Scope Guard Error: failed to load scope config: %v", err)), nil
+	// 1. Fail-closed Scope Guard check + noise_profile check
+	cfg, scopeErr := s.loadAndEnforceScope(rawURL, targetSlug)
+	if scopeErr != nil {
+		return scopeErr, nil
 	}
-	if cfg == nil {
-		return mcp.NewToolResultError("Scope Guard Error: no scope config loaded"), nil
-	}
-	val := scope.ValidateTarget(rawURL, cfg)
-	if !val.Allowed {
-		return mcp.NewToolResultError(fmt.Sprintf("Scope Guard Violation: %s", val.Reason)), nil
+	if _, maxRate := cfg.EffectiveRateLimits(); maxRate == 0 {
+		return mcp.NewToolResultError("Scope Guard Violation: noise_profile is set to 'off'; active HTTP requests are disabled"), nil
 	}
 
 	// 2. Validate URL & build HTTP request BEFORE consuming budget
@@ -234,6 +231,7 @@ func (s *Server) handleHTTPRequest(ctx context.Context, request mcp.CallToolRequ
 				return fmt.Errorf("stopped after 10 redirects")
 			}
 			hopVal := scope.ValidateTarget(nextReq.URL.String(), cfg)
+			s.appendScopeAudit(targetSlug, nextReq.URL.String(), hopVal.Allowed, hopVal.MatchedBy, "redirect: "+hopVal.Reason)
 			if !hopVal.Allowed {
 				return fmt.Errorf("redirect blocked by Scope Guard: %s", hopVal.Reason)
 			}
@@ -283,7 +281,7 @@ func (s *Server) handleHTTPRequest(ctx context.Context, request mcp.CallToolRequ
 	// 6. Save raw artifact with auth_profile token redacted
 	savedPath := ""
 	if saveRaw && targetSlug != "" {
-		rawRel := filepath.ToSlash(filepath.Join("recon", targetSlug, fmt.Sprintf("http_%d.txt", time.Now().UnixNano())))
+		rawRel := filepath.ToSlash(filepath.Join("recon", targetSlug, uniqueRawFilename("http", "txt")))
 		rawAbs := filepath.Join(s.cfg.RootDir, filepath.FromSlash(rawRel))
 		if isSafeSubpath(filepath.Join(s.cfg.RootDir, "recon"), rawAbs) {
 			if err := os.MkdirAll(filepath.Dir(rawAbs), 0755); err == nil {
@@ -333,8 +331,9 @@ func (s *Server) handleHTTPRequest(ctx context.Context, request mcp.CallToolRequ
 
 	preview := respBodyStr
 	truncated := false
-	if len(preview) > maxPreview {
-		preview = preview[:maxPreview]
+	runes := []rune(preview)
+	if len(runes) > maxPreview {
+		preview = string(runes[:maxPreview])
 		truncated = true
 	}
 
@@ -359,7 +358,7 @@ func (s *Server) handleHTTPRequest(ctx context.Context, request mcp.CallToolRequ
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to marshal JSON: %v", err)), nil
 		}
-		return mcp.NewToolResultText(string(data)), nil
+		return mcp.NewToolResultStructured(out, string(data)), nil
 	}
 
 	var sb strings.Builder
@@ -383,5 +382,5 @@ func (s *Server) handleHTTPRequest(ctx context.Context, request mcp.CallToolRequ
 	}
 	sb.WriteString("\n```\n")
 
-	return mcp.NewToolResultText(sb.String()), nil
+	return mcp.NewToolResultStructured(out, sb.String()), nil
 }

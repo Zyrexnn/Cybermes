@@ -203,7 +203,17 @@ func TestToolReportAndRecord(t *testing.T) {
 
 	testSlug := "test_mcp_validation"
 	targetDir := filepath.Join(rootDir, "reports", testSlug)
+	reconDir := filepath.Join(rootDir, "recon", testSlug)
 	defer os.RemoveAll(targetDir)
+	defer os.RemoveAll(reconDir)
+
+	artRel := filepath.ToSlash(filepath.Join("recon", testSlug, "http_idor.txt"))
+	if err := os.MkdirAll(reconDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reconDir, "http_idor.txt"), []byte("GET /api/v1/invoices/99 HTTP/1.1\nHost: target\n\n--- RESPONSE ---\nHTTP/1.1 200 OK\n\n{\"invoice_id\":99,\"owner\":\"other_user@example.com\"}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 
 	// Record a test finding
 	recordReq := mcp.CallToolRequest{
@@ -216,6 +226,8 @@ func TestToolReportAndRecord(t *testing.T) {
 				"endpoint":           "GET /api/v1/invoices/99",
 				"description":        "Unit test description for IDOR vulnerability.",
 				"reproduction_steps": "1. Send request with user B cookie\n2. Observe 200 OK",
+				"artifact_path":      artRel,
+				"evidence_quotes":    []any{`"owner":"other_user@example.com"`},
 				"poc_script":         "import requests\nprint('poc')",
 				"remediation":        "Validate object ownership.",
 			},
@@ -1337,14 +1349,31 @@ func TestRecordFindingDedupAndEnrichment(t *testing.T) {
 	}
 	ctx := context.Background()
 	slug := "dedup_target"
+	reconDir := filepath.Join(tmp, "recon", slug)
+	if err := os.MkdirAll(reconDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	artRel := filepath.ToSlash(filepath.Join("recon", slug, "http_dedup.txt"))
+	if err := os.WriteFile(filepath.Join(reconDir, "http_dedup.txt"), []byte("GET /api/v1/invoices/99 HTTP/1.1\nHost: target\n\n--- RESPONSE ---\nHTTP/1.1 200 OK\n\n{\"invoice_id\":99,\"owner\":\"victim@example.com\"}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	entries := func() []os.DirEntry {
 		es, _ := os.ReadDir(filepath.Join(tmp, "reports", slug, "findings"))
-		return es
+		var md []os.DirEntry
+		for _, e := range es {
+			if strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
+				md = append(md, e)
+			}
+		}
+		return md
 	}
 
-	// 1. Record with valid CVSS/CWE enrichment.
+	// 1. Record with valid CVSS/CWE enrichment + verified artifact.
 	res, err := srv.handleRecordFinding(ctx, recordFindingReq(slug, map[string]any{
-		"cvss": "8.1", "cwe": "79",
+		"cvss":            "8.1",
+		"cwe":             "79",
+		"artifact_path":   artRel,
+		"evidence_quotes": []any{`"owner":"victim@example.com"`},
 	}))
 	if err != nil {
 		t.Fatalf("handleRecordFinding: %v", err)
@@ -1436,10 +1465,20 @@ func TestRecordFindingValidation(t *testing.T) {
 		}
 	}
 
-	// Valid finding records successfully.
+	// Valid finding records successfully with verified evidence.
+	valReconDir := filepath.Join(tmp, "recon", slug)
+	if err := os.MkdirAll(valReconDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	valArtRel := filepath.ToSlash(filepath.Join("recon", slug, "http_auth.txt"))
+	if err := os.WriteFile(filepath.Join(valReconDir, "http_auth.txt"), []byte("GET /api/v1/invoices/99 HTTP/1.1\nHost: target\n\n--- RESPONSE ---\nHTTP/1.1 200 OK\n\n{\"bypassed_role\":\"superadmin\"}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	resValid, err := srv.handleRecordFinding(ctx, recordFindingReq(slug, map[string]any{
-		"filename": "critical_auth_bypass.md",
-		"severity": "critical",
+		"filename":        "critical_auth_bypass.md",
+		"severity":        "critical",
+		"artifact_path":   valArtRel,
+		"evidence_quotes": []any{`"bypassed_role":"superadmin"`},
 	}))
 	if err != nil {
 		t.Fatalf("handleRecordFinding error: %v", err)
@@ -1523,5 +1562,123 @@ func TestToolNmapScan(t *testing.T) {
 	}
 	if !emptyRes.IsError {
 		t.Error("Expected error result on missing target")
+	}
+}
+
+func TestAllToolsHaveAnnotationsAndCoreStructuredOutput(t *testing.T) {
+	tmpDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpDir, "scope.yaml"), []byte("targets:\n  - \"127.0.0.1\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(Config{RootDir: tmpDir, Version: "test"})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	tools := srv.MCPServer().ListTools()
+	if len(tools) == 0 {
+		t.Fatalf("expected registered tools, got 0")
+	}
+
+	readOnlyExpected := map[string]bool{
+		"cybermes_search_knowledge":  true,
+		"cybermes_list_skills":       true,
+		"cybermes_get_skill":         true,
+		"cybermes_list_findings":     true,
+		"cybermes_filter_stream":     true,
+		"cybermes_check_environment": true,
+		"cybermes_read_artifact":     true,
+		"cybermes_verify_evidence":   true,
+		"cybermes_compare":           true,
+	}
+
+	for name, st := range tools {
+		ann := st.Tool.Annotations
+		if ann.ReadOnlyHint == nil || ann.DestructiveHint == nil || ann.IdempotentHint == nil || ann.OpenWorldHint == nil {
+			t.Errorf("tool %q is missing one or more MCP annotations (RO=%v, D=%v, I=%v, OW=%v)",
+				name, ann.ReadOnlyHint != nil, ann.DestructiveHint != nil, ann.IdempotentHint != nil, ann.OpenWorldHint != nil)
+			continue
+		}
+		if readOnlyExpected[name] && !*ann.ReadOnlyHint {
+			t.Errorf("expected tool %q to have ReadOnlyHint=true", name)
+		}
+	}
+
+	// Verify structuredContent on core tools: nmap, list_findings, http_request
+	ctx := context.Background()
+
+	// 1. cybermes_http_request structuredContent
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer ts.Close()
+
+	httpRes, err := srv.handleHTTPRequest(ctx, mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Name: "cybermes_http_request",
+			Arguments: map[string]any{
+				"url":         ts.URL + "/health",
+				"target_slug": "struct_test",
+				"format":      "json",
+			},
+		},
+	})
+	if err != nil || httpRes.IsError {
+		t.Fatalf("http_request failed: err=%v res=%v", err, httpRes)
+	}
+	if httpRes.StructuredContent == nil {
+		t.Errorf("expected non-nil StructuredContent on cybermes_http_request JSON result")
+	}
+
+	// 2. cybermes_list_findings structuredContent
+	targetDir := filepath.Join(tmpDir, "reports", "struct_test", "findings")
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, "low_info_leak.md"), []byte("# Low Info Leak\n\n- **Severity**: LOW\n- **Endpoint**: `/status`\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	listRes, err := srv.handleListFindings(ctx, mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Name: "cybermes_list_findings",
+			Arguments: map[string]any{
+				"target_slug": "struct_test",
+				"format":      "json",
+			},
+		},
+	})
+	if err != nil || listRes.IsError {
+		t.Fatalf("list_findings failed: err=%v res=%v", err, listRes)
+	}
+	if listRes.StructuredContent == nil {
+		t.Errorf("expected non-nil StructuredContent on cybermes_list_findings JSON result")
+	}
+
+	// 3. cybermes_nmap_scan structuredContent
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	nmapRes, err := srv.handleNmapScan(ctx, mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Name: "cybermes_nmap_scan",
+			Arguments: map[string]any{
+				"target":          "127.0.0.1",
+				"target_slug":     "struct_test",
+				"ports":           portStr,
+				"prefer_nmap":     false,
+				"timeout_seconds": float64(10),
+				"format":          "json",
+			},
+		},
+	})
+	if err != nil || nmapRes.IsError {
+		t.Fatalf("nmap_scan failed: err=%v res=%v", err, nmapRes)
+	}
+	if nmapRes.StructuredContent == nil {
+		t.Errorf("expected non-nil StructuredContent on cybermes_nmap_scan JSON result")
 	}
 }

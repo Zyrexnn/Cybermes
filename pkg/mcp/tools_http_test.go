@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -358,6 +359,92 @@ max_requests: 1
 	escText, _ := mcp.AsTextContent(escRes.Content[0])
 	if !strings.Contains(escText.Text, "Scope Guard") {
 		t.Errorf("expected error to mention Scope Guard (not Budget Exceeded), got: %s", escText.Text)
+	}
+}
+
+func TestHTTPRequest_UTF8PreviewTruncation(t *testing.T) {
+	// Each 'é' is 2 UTF-8 bytes; slicing by byte offset 5 would split a multi-byte rune.
+	utf8Body := strings.Repeat("é", 10)
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(utf8Body))
+	}))
+	defer mockServer.Close()
+
+	tmpDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpDir, "scope.yaml"), []byte("targets:\n  - \"127.0.0.1\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := NewServer(Config{RootDir: tmpDir, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := srv.handleHTTPRequest(context.Background(), mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Name: "cybermes_http_request",
+			Arguments: map[string]any{
+				"url":              mockServer.URL + "/utf8",
+				"target_slug":      "utf8_acme",
+				"max_body_preview": float64(5),
+				"format":           "json",
+			},
+		},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("UTF-8 request failed: err=%v res=%v", err, res)
+	}
+	text, _ := mcp.AsTextContent(res.Content[0])
+	var out httpRequestResponse
+	if err := json.Unmarshal([]byte(text.Text), &out); err != nil {
+		t.Fatalf("failed to parse JSON: %v", err)
+	}
+	if !out.BodyTruncated {
+		t.Errorf("expected BodyTruncated=true")
+	}
+	if !utf8.ValidString(out.BodyPreview) {
+		t.Errorf("expected valid UTF-8 preview, got invalid bytes: %q", out.BodyPreview)
+	}
+	if utf8.RuneCountInString(out.BodyPreview) != 5 {
+		t.Errorf("expected 5 runes in preview, got %d (%q)", utf8.RuneCountInString(out.BodyPreview), out.BodyPreview)
+	}
+}
+
+func TestHTTPRequest_NoiseProfileOffBlocked(t *testing.T) {
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockServer.Close()
+
+	tmpDir := t.TempDir()
+	slug := "silent_acme"
+	targetDir := filepath.Join(tmpDir, "reports", slug)
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, "scope.yaml"), []byte("targets:\n  - \"127.0.0.1\"\nnoise_profile: off\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := NewServer(Config{RootDir: tmpDir, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := srv.handleHTTPRequest(context.Background(), mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Name: "cybermes_http_request",
+			Arguments: map[string]any{
+				"url":         mockServer.URL + "/ping",
+				"target_slug": slug,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected noise_profile=off to block active HTTP request")
 	}
 }
 

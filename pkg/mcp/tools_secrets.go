@@ -16,6 +16,10 @@ func (s *Server) registerSecretsTools() {
 	tool := mcp.NewTool(
 		"cybermes_scan_secrets",
 		mcp.WithDescription("Scan raw text, code snippets, HTTP responses, or local files/directories for credentials and API keys using Cybermes' 48-pattern high-precision secret detector (AWS, GCP, GitHub, Slack, Stripe, Private Keys, JWTs, etc.)."),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithString(
 			"content",
 			mcp.Description("Raw text, source code, HTTP payload, or config file content to scan for leaks directly in memory."),
