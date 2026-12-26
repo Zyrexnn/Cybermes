@@ -53,6 +53,7 @@ type ProbeResult struct {
 	Technologies   []string          `json:"technologies"`
 	TLSInfo        *TLSInfo          `json:"tls_info,omitempty"`
 	Headers        map[string]string `json:"headers,omitempty"`
+	SetCookies     []string          `json:"set_cookies,omitempty"`
 	RawPath        string            `json:"raw_path,omitempty"`
 	ResponseOffset int64             `json:"-"`
 	ResponseSHA256 string            `json:"-"`
@@ -218,6 +219,7 @@ func ProbeNative(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 	for k, v := range resp.Header {
 		headerMap[k] = strings.Join(v, ", ")
 	}
+	setCookies := append([]string(nil), resp.Header.Values("Set-Cookie")...)
 
 	title := ExtractTitle(bodyStr)
 	serverHeader := resp.Header.Get("Server")
@@ -307,6 +309,7 @@ func ProbeNative(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 		Technologies:   techs,
 		TLSInfo:        tlsInfo,
 		Headers:        headerMap,
+		SetCookies:     setCookies,
 		RawPath:        rawPath,
 		ResponseOffset: respOffset,
 		ResponseSHA256: respSHA,
@@ -349,16 +352,14 @@ func ProbeHttpx(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 		"-title",
 		"-tech-detect",
 		"-json",
+		"-irr",
 		"-timeout", fmt.Sprintf("%d", timeoutSec),
-	}
-	if opts.SaveRaw {
-		args = append(args, "-irr")
 	}
 	if opts.ProxyURL != "" {
 		args = append(args, "-http-proxy", opts.ProxyURL)
 	}
-	if !opts.FollowRedirects {
-		args = append(args, "-no-follow-redirects")
+	if opts.FollowRedirects {
+		args = append(args, "-fr")
 	}
 
 	if opts.Cookies != "" {
@@ -470,6 +471,8 @@ func ProbeHttpx(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 		}
 	}
 
+	headers, setCookies := parseRawHTTPHeaders(httpxOut.RawHeader)
+
 	return &ProbeResult{
 		URL:            httpxOut.URL,
 		Scheme:         httpxOut.Scheme,
@@ -483,11 +486,53 @@ func ProbeHttpx(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 		ResponseTimeMs: duration.Milliseconds(),
 		Technologies:   httpxOut.Tech,
 		TLSInfo:        tlsInfo,
+		Headers:        headers,
+		SetCookies:     setCookies,
 		RawPath:        rawPath,
 		ResponseOffset: respOffset,
 		ResponseSHA256: respSHA,
 		EngineUsed:     "httpx",
 	}, nil
+}
+
+// parseRawHTTPHeaders parses an HTTP response header block into a header map
+// (preserving original casing) and separate Set-Cookie values (avoiding comma
+// splitting ambiguity).
+func parseRawHTTPHeaders(raw string) (map[string]string, []string) {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(raw, "\n")
+	var headers map[string]string
+	var setCookies []string
+	for i, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if i == 0 && strings.HasPrefix(strings.ToUpper(line), "HTTP/") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		key := strings.TrimSpace(k)
+		val := strings.TrimSpace(v)
+		if key == "" {
+			continue
+		}
+		if headers == nil {
+			headers = make(map[string]string)
+		}
+		if strings.EqualFold(key, "Set-Cookie") {
+			setCookies = append(setCookies, val)
+		}
+		if existing, exists := headers[key]; exists {
+			headers[key] = existing + ", " + val
+		} else {
+			headers[key] = val
+		}
+	}
+	return headers, setCookies
 }
 
 func redactRawHeaders(rawReq string) string {

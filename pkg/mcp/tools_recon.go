@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"cybermes/pkg/crawl"
+	"cybermes/pkg/fuzz"
 	"cybermes/pkg/probe"
 	"cybermes/pkg/provenance"
 	"cybermes/pkg/scope"
+	"cybermes/pkg/secaudit"
 	"cybermes/pkg/subdomain"
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -135,6 +137,20 @@ func (s *Server) registerReconTools() {
 			mcp.Description("Maximum top high-signal endpoints to include in the context response (default: 25)."),
 			mcp.DefaultNumber(25),
 		),
+		mcp.WithBoolean(
+			"mine_params",
+			mcp.Description("Run hidden-parameter discovery over the top crawled endpoints and report findings under param_discovery."),
+		),
+		mcp.WithArray(
+			"params",
+			mcp.WithStringItems(),
+			mcp.Description("Candidate parameter names for mine_params (falls back to the built-in wordlist)."),
+		),
+		mcp.WithNumber(
+			"mine_endpoints",
+			mcp.Description("How many crawled endpoints to test for hidden params (default: 3, max: 10)."),
+			mcp.DefaultNumber(3),
+		),
 		mcp.WithNumber(
 			"timeout_seconds",
 			mcp.Description("Crawl execution timeout in seconds (default: 30)."),
@@ -176,6 +192,10 @@ func (s *Server) registerReconTools() {
 		mcp.WithBoolean(
 			"prefer_subfinder",
 			mcp.Description("Attempt to use external subfinder binary before falling back to native Certificate Transparency API (default: true)."),
+		),
+		mcp.WithBoolean(
+			"resolve_dns",
+			mcp.Description("Resolve CNAME/A records for each discovered subdomain and save recon/<slug>/dns_records.json (feeds cybermes_takeover_scan)."),
 		),
 		mcp.WithString(
 			"format",
@@ -341,6 +361,20 @@ func (s *Server) handleHttpProbe(ctx context.Context, request mcp.CallToolReques
 		}
 	}
 
+	// CORS is judged against the Origin this probe actually sent, so a reflected
+	// arbitrary origin can be told apart from a correctly bounded one.
+	requestOrigin := ""
+	for k, v := range parseCustomHeaders(request.GetString("headers", "")) {
+		if strings.EqualFold(k, "Origin") {
+			requestOrigin = v
+		}
+	}
+	securityAudit := map[string]any{
+		"headers": secaudit.ScoreHeaders(result.Scheme, result.Headers),
+		"cookies": secaudit.AuditCookies(result.SetCookies, result.Scheme),
+		"cors":    secaudit.AssessCORS(result.Headers, requestOrigin),
+	}
+
 	if strings.ToLower(format) == "json" {
 		envelope := map[string]any{
 			"untrusted_target_content": true,
@@ -362,6 +396,7 @@ func (s *Server) handleHttpProbe(ctx context.Context, request mcp.CallToolReques
 			"headers":                  result.Headers,
 			"raw_path":                 result.RawPath,
 			"engine_used":              result.EngineUsed,
+			"security_audit":           securityAudit,
 		}
 		data, err := json.MarshalIndent(envelope, "", "  ")
 		if err != nil {
@@ -490,6 +525,30 @@ func (s *Server) handleReconCrawl(ctx context.Context, request mcp.CallToolReque
 		return mcp.NewToolResultError(fmt.Sprintf("Recon Crawl failed: %v", err)), nil
 	}
 
+	// Handoff: optionally mine the top crawled endpoints for hidden parameters.
+	var paramFindings []fuzz.ParamFinding
+	if request.GetBool("mine_params", false) {
+		var candidates []string
+		if raw, ok := request.GetArguments()["params"].([]any); ok {
+			for _, p := range raw {
+				if v := strings.TrimSpace(fmt.Sprintf("%v", p)); v != "" {
+					candidates = append(candidates, v)
+				}
+			}
+		}
+		if len(candidates) == 0 {
+			if resolved, wlErr := s.resolveSafeWordlistPath(defaultParamWordlist); wlErr == nil {
+				if _, words, rErr := fuzz.ResolveWordlist(resolved, s.cfg.ToolsDir, s.cfg.RootDir); rErr == nil {
+					candidates = words
+				}
+			}
+		}
+		if len(candidates) > 0 {
+			mineEndpoints := normalizeRateLimit(request.GetInt("mine_endpoints", 3), 3, 10)
+			paramFindings, _ = s.mineParamsOnEndpoints(ctx, guard, topEndpointURLs(result.TopEndpoints, targetURL), candidates, mineEndpoints)
+		}
+	}
+
 	if result.SavedFilePath != "" {
 		if rel, relErr := filepath.Rel(s.cfg.RootDir, result.SavedFilePath); relErr == nil {
 			relSlash := filepath.ToSlash(rel)
@@ -509,6 +568,7 @@ func (s *Server) handleReconCrawl(ctx context.Context, request mcp.CallToolReque
 			"target_url":               result.TargetURL,
 			"total_endpoints_found":    result.TotalEndpointsFound,
 			"top_endpoints":            result.TopEndpoints,
+			"param_discovery":          paramFindings,
 			"saved_file_path":          result.SavedFilePath,
 			"engine_used":              result.EngineUsed,
 			"duration_ms":              result.DurationMs,
@@ -554,6 +614,15 @@ func (s *Server) handleSubdomainDiscovery(ctx context.Context, request mcp.CallT
 	timeoutSec := request.GetInt("timeout_seconds", 30)
 	preferSubfinder := request.GetBool("prefer_subfinder", true)
 	format := request.GetString("format", "markdown")
+	resolveDNS := request.GetBool("resolve_dns", false)
+
+	// Resolve-only path: when DNS enrichment is requested and discovery output already
+	// exists, reuse it instead of issuing discovery traffic again (non-lossy handoff).
+	if resolveDNS {
+		if _, statErr := os.Stat(filepath.Join(s.cfg.RootDir, "recon", targetSlug, "subdomains.txt")); statErr == nil {
+			return s.handleResolveSubdomains(ctx, request)
+		}
+	}
 
 	if _, scopeErr := s.loadAndEnforceRequestScope(domain, targetSlug, "GET", "reconnaissance"); scopeErr != nil {
 		return scopeErr, nil
@@ -596,6 +665,12 @@ func (s *Server) handleSubdomainDiscovery(ctx context.Context, request mcp.CallT
 		}
 	}
 
+	var dnsRecords []subdomain.DNSRecord
+	dnsSavedPath := ""
+	if resolveDNS && len(res.Subdomains) > 0 {
+		dnsRecords, dnsSavedPath = s.resolveSubdomainDNS(ctx, targetSlug, res.Subdomains)
+	}
+
 	if strings.ToLower(format) == "json" {
 		out := map[string]any{
 			"domain":      res.Domain,
@@ -604,6 +679,11 @@ func (s *Server) handleSubdomainDiscovery(ctx context.Context, request mcp.CallT
 			"engine_used": res.EngineUsed,
 			"duration_ms": res.DurationMs,
 			"saved_path":  savedRel,
+		}
+		if resolveDNS {
+			out["dns_records"] = dnsRecords
+			out["dns_saved_path"] = dnsSavedPath
+			out["next_tool"] = subdomainNextTool
 		}
 		data, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
@@ -618,6 +698,9 @@ func (s *Server) handleSubdomainDiscovery(ctx context.Context, request mcp.CallT
 	sb.WriteString(fmt.Sprintf("- **Engine Used**: `%s` (Completed in %d ms)\n", res.EngineUsed, res.DurationMs))
 	if savedRel != "" {
 		sb.WriteString(fmt.Sprintf("- **Full Raw Artifact**: `%s`\n", savedRel))
+	}
+	if resolveDNS && dnsSavedPath != "" {
+		sb.WriteString(fmt.Sprintf("- **DNS Records Artifact**: `%s` (`%d` resolved; next: `%s`)\n", dnsSavedPath, len(dnsRecords), subdomainNextTool))
 	}
 	sb.WriteString("\n")
 

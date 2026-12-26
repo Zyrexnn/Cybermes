@@ -79,6 +79,15 @@ func TestNewServer(t *testing.T) {
 		"cybermes_jwt_inspect",
 		"cybermes_idor_matrix",
 		"cybermes_verify_export",
+		"cybermes_param_discover",
+		"cybermes_takeover_scan",
+		"cybermes_js_mine",
+		"cybermes_injection_probe",
+		"cybermes_cors_test",
+		"cybermes_open_redirect",
+		"cybermes_graphql_audit",
+		"cybermes_cookie_audit",
+		"cybermes_email_security",
 	}
 
 	if len(tools) != len(expectedTools) {
