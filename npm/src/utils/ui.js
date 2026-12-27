@@ -43,9 +43,9 @@ const RAW_BANNER = [
   '  ╚═════╝   ╚═╝   ╚═════╝ ╚══════╝╚═╝  ╚═╝╚═╝     ╚═╝╚══════╝╚══════╝'
 ];
 
-let PKG_VERSION = '3.5.1';
+let PKG_VERSION = '3.6.0';
 try {
-  PKG_VERSION = require('../../package.json').version || '3.5.1';
+  PKG_VERSION = require('../../package.json').version || '3.6.0';
 } catch (_) {}
 
 function printBanner(subtitle = '') {

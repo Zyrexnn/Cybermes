@@ -51,7 +51,7 @@ jobs:
           CGO_ENABLED: '0'
         run: |
           mkdir -p dist
-          go build -v -trimpath -ldflags="-s -w -X cybermes/pkg/mcp.ServerVersion=${{ github.ref_name }}" -o dist/${{ matrix.output_name }} ./cmd/cybermes-mcp
+          go build -v -trimpath -ldflags="-s -w -X cybermes/pkg/mcp.ServerVersion=${GITHUB_REF_NAME#v}" -o dist/${{ matrix.output_name }} ./cmd/cybermes-mcp
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v7

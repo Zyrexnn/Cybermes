@@ -16,7 +16,7 @@ import (
 
 const ServerName = "cybermes-mcp"
 
-var ServerVersion = "3.5.1"
+var ServerVersion = "3.6.0"
 
 // Config holds paths and configuration options for the Cybermes MCP server.
 type Config struct {
