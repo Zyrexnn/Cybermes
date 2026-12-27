@@ -6,7 +6,6 @@
 # Usage: scripts/guard_exec.sh <tool_name_or_path> [args...]
 
 set -euo pipefail
-shopt -s nocasematch
 
 if [ $# -lt 1 ]; then
     echo "Usage: $0 <tool> [args...]" >&2
@@ -20,65 +19,120 @@ TOOL="$1"
 shift
 TOOL_BASE="$(basename "$TOOL")"
 
-# Extract candidate target(s) from CLI arguments, rejecting unguarded target-list/config flags (C-5)
-TARGETS=()
-EXPECT_TARGET=0
-SKIP_NEXT_VALUE=0
+# Argument policy (fail-closed): only known tools and known flags are accepted,
+# because one misread flag lets an unvalidated target through to the tool.
+#   BOOL   flags that take no value
+#   VALUE  flags whose next argument is not a network target
+#   TARGET flags whose next argument is a target
+#   POSITIONAL=1 when bare arguments are targets (every one of them is validated)
+# Redirect-following, target-list, config, proxy and resolver flags are left out on purpose.
+POSITIONAL=0
+TARGET="-u"
+case "$TOOL_BASE" in
+    nmap)
+        POSITIONAL=1
+        TARGET=""
+        BOOL="-sS -sT -sU -sV -sC -sn -Pn -n -A -F -O -v -vv --open --reason -T0 -T1 -T2 -T3 -T4 -T5 -p-"
+        VALUE="-p --top-ports --max-rate --min-rate --max-retries --host-timeout -oN -oX -oG -oA"
+        ;;
+    curl)
+        POSITIONAL=1
+        TARGET="--url"
+        BOOL="-s -S -sS -k -i -I -v -f --silent --show-error --insecure --include --head --verbose --fail --compressed"
+        VALUE="-X --request -H --header -d --data --data-raw --data-binary -A --user-agent -b --cookie -o --output -w --write-out -m --max-time --connect-timeout -u --user"
+        ;;
+    httpx)
+        TARGET="-u -target"
+        BOOL="-silent -status-code -sc -title -tech-detect -td -json -nc -no-color -content-length -cl -web-server -server"
+        VALUE="-rate-limit -rl -t -threads -timeout -o -output -p -ports -path -H -header -x"
+        ;;
+    nuclei)
+        TARGET="-u -target"
+        BOOL="-silent -json -jsonl -nc -no-color"
+        VALUE="-tags -severity -s -t -templates -id -rate-limit -rl -c -timeout -retries -o -output -H -header"
+        ;;
+    katana)
+        TARGET="-u"
+        BOOL="-silent -jc -js-crawl -json -jsonl -nc -no-color"
+        VALUE="-d -depth -rate-limit -rl -c -concurrency -timeout -o -output -H -headers"
+        ;;
+    ffuf)
+        TARGET="-u"
+        BOOL="-s -json -ac -v"
+        VALUE="-w -rate -t -mc -fc -fs -fw -fl -ms -o -of -H -X -d -b -timeout -maxtime"
+        ;;
+    subfinder)
+        TARGET="-d -domain"
+        BOOL="-silent -all -json -nc -no-color"
+        VALUE="-o -output -t -timeout -rl -rate-limit -max-time"
+        ;;
+    sqlmap)
+        TARGET="-u --url"
+        BOOL="--batch --banner --dbs --current-db --current-user --random-agent"
+        VALUE="--data --cookie -p --level --risk --threads --technique --delay --timeout --retries --dbms --output-dir --user-agent"
+        ;;
+    *)
+        echo "Scope Guard Violation (guard_exec): no argument policy for tool '$TOOL_BASE'; refusing fail-closed." >&2
+        exit 2
+        ;;
+esac
 
-for arg in "$@"; do
-    if [ "$EXPECT_TARGET" -eq 1 ]; then
-        TARGETS+=("$arg")
-        EXPECT_TARGET=0
-        continue
-    fi
-    if [ "$SKIP_NEXT_VALUE" -eq 1 ]; then
-        SKIP_NEXT_VALUE=0
-        continue
-    fi
+deny() {
+    echo "Scope Guard Violation (guard_exec): $1; refusing fail-closed." >&2
+    exit 2
+}
 
-    case "$arg" in
-        # Reject file-based target lists & config files fail-closed (cannot bypass scope via -l/-iL/-K/-r)
-        -l|-list|--list|-iL|-K|--config|-r|--targets-file|--url-file|-l=*|--list=*|-K=*|--config=*)
-            echo "Scope Guard Violation (guard_exec): target-list/config flag '$arg' is blocked in guarded mode; pass explicit single targets." >&2
-            exit 2
-            ;;
-        # Explicit target-taking flags
-        -u|-url|--url|-target|--target|-domain|--domain|-host|--host)
-            EXPECT_TARGET=1
-            ;;
-        -d)
-            # For subfinder/amass/assetfinder, -d is domain; for curl/katana/ffuf, -d is data/depth
-            case "$TOOL_BASE" in
-                subfinder|amass|assetfinder)
-                    EXPECT_TARGET=1
-                    ;;
-                *)
-                    SKIP_NEXT_VALUE=1
-                    ;;
-            esac
-            ;;
-        -u=*|-url=*|--url=*|-target=*|--target=*|-domain=*|--domain=*|-host=*|--host=*)
-            TARGETS+=("${arg#*=}")
-            ;;
-        # Common value-taking non-target flags (prevent false rejections on -X POST, -p 80, -rate 10, etc.)
-        -X|--request|-H|--header|-p|--ports|-t|-rate|-rl|-rate-limit|--max-rate|-timeout|--max-time|-ct|-w|-mc|-fc|-fs|-o|-output|-c|-tags|-severity|-m|-A|-b|-e|-data|--data|--data-raw|-proxy|-http-proxy|-x)
-            SKIP_NEXT_VALUE=1
-            ;;
-        -*)
-            # Other standalone or --key=val flags
-            ;;
-        *)
-            if [[ "$arg" =~ ^https?:// ]]; then
-                TARGETS+=("$arg")
-            elif [[ "$arg" =~ ^[a-zA-Z0-9._-]+(:[0-9]+)?(/.*)?$ ]]; then
-                # Allow hostnames/IPs/URLs (never skip .json URLs like evil.com/secret.json)
-                if [[ "$arg" == *.* ]] || [[ "$arg" == "localhost"* ]]; then
-                    TARGETS+=("$arg")
-                fi
-            fi
-            ;;
+in_list() {
+    case " $2 " in
+        *" $1 "*) return 0 ;;
+        *) return 1 ;;
     esac
+}
+
+# Reject forms that expand to more hosts than the single one the validator would check.
+add_target() {
+    local t="$1"
+    [[ "$t" == *[[:space:]]* || "$t" == *","* || "$t" == *"{"* || "$t" == *"}"* ]] && deny "target '$t' may expand to several hosts"
+    if [[ ! "$t" =~ ^[a-zA-Z][a-zA-Z0-9+.-]*:// ]]; then
+        [[ "$t" == *"["* || "$t" == *"*"* ]] && deny "target '$t' may expand to several hosts"
+        [[ "$t" =~ ^[0-9.-]+$ && "$t" == *-* ]] && deny "IP range '$t' is not allowed"
+        [[ "$TOOL_BASE" == "nmap" && "$t" == */* ]] && deny "CIDR target '$t' is not allowed"
+    elif [ "$TOOL_BASE" = "curl" ]; then
+        local authority="${t#*://}"
+        authority="${authority%%[/?#]*}"
+        [[ "$authority" == *"["* || "$t" == *"["*-*"]"* ]] && deny "URL globbing in '$t' is not allowed"
+    fi
+    TARGETS+=("$t")
+}
+
+TARGETS=()
+PENDING=""
+for arg in "$@"; do
+    if [ "$PENDING" = "target" ]; then
+        add_target "$arg"
+        PENDING=""
+    elif [ "$PENDING" = "value" ]; then
+        PENDING=""
+    elif [[ "$arg" == -* ]]; then
+        flag="${arg%%=*}"
+        if [ -n "$TARGET" ] && in_list "$flag" "$TARGET"; then
+            if [[ "$arg" == *=* ]]; then add_target "${arg#*=}"; else PENDING="target"; fi
+        elif in_list "$flag" "$VALUE"; then
+            [[ "$arg" == *=* ]] || PENDING="value"
+        elif [[ "$arg" != *=* ]] && in_list "$arg" "$BOOL"; then
+            :
+        elif [[ "$TOOL_BASE" == "nmap" && "$arg" =~ ^-p[0-9,-]+$ ]]; then
+            :
+        else
+            deny "flag '$arg' is not allowed for $TOOL_BASE"
+        fi
+    elif [ "$POSITIONAL" -eq 1 ]; then
+        add_target "$arg"
+    else
+        deny "unexpected argument '$arg' for $TOOL_BASE"
+    fi
 done
+[ -z "$PENDING" ] || deny "missing value for the last flag"
 
 # Fail-closed: network tools MUST supply at least one identifiable target
 if [ ${#TARGETS[@]} -eq 0 ]; then
