@@ -1,0 +1,158 @@
+[
+  {
+    "id": "cors/reflect",
+    "vulnerable": true,
+    "detected": true,
+    "correct": true
+  },
+  {
+    "id": "cors/null",
+    "vulnerable": true,
+    "detected": true,
+    "correct": true
+  },
+  {
+    "id": "cors/strict",
+    "vulnerable": false,
+    "detected": false,
+    "correct": true
+  },
+  {
+    "id": "cors/public",
+    "vulnerable": false,
+    "detected": false,
+    "correct": true
+  },
+  {
+    "id": "cors/reflect-nocreds",
+    "vulnerable": false,
+    "detected": false,
+    "correct": true
+  },
+  {
+    "id": "redirect/open",
+    "vulnerable": true,
+    "detected": true,
+    "correct": true
+  },
+  {
+    "id": "redirect/slash-check",
+    "vulnerable": true,
+    "detected": true,
+    "correct": true
+  },
+  {
+    "id": "redirect/contains-host",
+    "vulnerable": true,
+    "detected": false,
+    "correct": false
+  },
+  {
+    "id": "redirect/relative-only",
+    "vulnerable": false,
+    "detected": false,
+    "correct": true
+  },
+  {
+    "id": "ssti/jinja",
+    "vulnerable": true,
+    "detected": true,
+    "correct": true
+  },
+  {
+    "id": "ssti/erb",
+    "vulnerable": true,
+    "detected": false,
+    "correct": false
+  },
+  {
+    "id": "ssti/echo",
+    "vulnerable": false,
+    "detected": false,
+    "correct": true
+  },
+  {
+    "id": "ssti/static-number",
+    "vulnerable": false,
+    "detected": false,
+    "correct": true
+  },
+  {
+    "id": "crlf/vulnerable",
+    "vulnerable": true,
+    "detected": true,
+    "correct": true
+  },
+  {
+    "id": "crlf/safe",
+    "vulnerable": false,
+    "detected": false,
+    "correct": true
+  },
+  {
+    "id": "idor/open",
+    "vulnerable": true,
+    "detected": true,
+    "correct": true
+  },
+  {
+    "id": "idor/open-timestamped",
+    "vulnerable": true,
+    "detected": false,
+    "correct": false
+  },
+  {
+    "id": "idor/protected",
+    "vulnerable": false,
+    "detected": false,
+    "correct": true
+  },
+  {
+    "id": "idor/public-doc",
+    "vulnerable": false,
+    "detected": true,
+    "correct": false
+  },
+  {
+    "id": "idor/own-profile",
+    "vulnerable": false,
+    "detected": false,
+    "correct": true
+  },
+  {
+    "id": "secrets/aws-key",
+    "vulnerable": true,
+    "detected": true,
+    "correct": true
+  },
+  {
+    "id": "secrets/github-token",
+    "vulnerable": true,
+    "detected": true,
+    "correct": true
+  },
+  {
+    "id": "secrets/private-key",
+    "vulnerable": true,
+    "detected": true,
+    "correct": true
+  },
+  {
+    "id": "secrets/env-reference",
+    "vulnerable": false,
+    "detected": false,
+    "correct": true
+  },
+  {
+    "id": "secrets/placeholder",
+    "vulnerable": false,
+    "detected": false,
+    "correct": true
+  },
+  {
+    "id": "secrets/aws-docs-example",
+    "vulnerable": false,
+    "detected": true,
+    "correct": false
+  }
+]
