@@ -53,23 +53,34 @@ git checkout -b fix/your-fix-name
 ```
 
 ### 3. Make and Verify Changes
-* Run Go test suite for core packages:
+Run the checks relevant to the area you changed (matching CI):
+
+* **Go packages, vet & binaries:**
   ```bash
-  go test ./pkg/... -v
-  ```
-* Ensure all Go CLI tools compile cleanly:
-  ```bash
+  go vet ./pkg/... ./cmd/... ./tests/bench/...
+  go test -race ./pkg/... ./tests/bench/...
   go build ./cmd/...
   ```
-* Ensure Python scripts compile and pass linting:
+* **MCP NPM package (unit & isolated E2E):**
   ```bash
-  python3 -m py_compile tools/<your_script>.py
+  node -c npm/bin/cybermes-mcp.js
+  node npm/test.js
   ```
-* On Windows, test compatibility:
+* **Python scripts, MCP installer tests & skill integrity:**
+  ```bash
+  python3 -m py_compile scripts/mcp.py scripts/setup_mcp.py tools/doctor.py tools/validate_skills.py tests/test_setup_mcp.py
+  python3 -m unittest tests/test_setup_mcp.py -v
+  python3 tools/validate_skills.py
+  ```
+* **Shell installers (Linux/macOS):**
+  ```bash
+  bash -n setup.sh tools/update_tools.sh
+  ```
+* **Windows compatibility check:**
   ```powershell
   python tools\windows_compat_check.py
   ```
-* Ensure tools are self-contained and document their CLI arguments clearly.
+* Keep new tools self-contained and document their CLI arguments clearly. First-time contributors are always welcome — feel free to open a draft PR or ask in [GitHub Discussions](https://github.com/Zyrexnn/Cybermes/discussions) if you get stuck!
 
 ### 4. Commit and Push
 ```bash

@@ -16,7 +16,7 @@ Please choose the most appropriate category when creating a new discussion:
 | **Ideas** | 💡 | Feature requests, proposals for new security tools, AI skills, and architectural enhancements. |
 | **Show and Tell** | 🚀 | Share your custom scripts, autonomous workflows, sanitized PoCs, benchmark results, and success stories. |
 | **General** | 📢 | Open community chats, security news, offensive agent research, and general feedback. |
-| **Announcements** | 📣 | Official updates, release highlights (v2.0.0+), and project roadmaps posted by maintainers. |
+| **Announcements** | 📣 | Official updates, release highlights (`v3.x`), and project roadmaps posted by maintainers. |
 
 ---
 
@@ -52,7 +52,7 @@ To maintain a professional, ethical, and high-signal research environment, all p
 | **I have a feature proposal or improvement idea** | 💡 [GitHub Discussions (Ideas)](https://github.com/Zyrexnn/Cybermes/discussions/categories/ideas) |
 | **I built an awesome workflow or PoC using Cybermes** | 🚀 [GitHub Discussions (Show and Tell)](https://github.com/Zyrexnn/Cybermes/discussions/categories/show-and-tell) |
 | **I found a bug in Cybermes code/scripts** | 🐛 [GitHub Issues](https://github.com/Zyrexnn/Cybermes/issues) |
-| **I discovered a security vulnerability within Cybermes itself** | 🔒 [Private Security Advisory](.github/SECURITY.md) |
+| **I discovered a security vulnerability within Cybermes itself** | 🔒 [Private Security Advisory](SECURITY.md) |
 | **I want to contribute code, documentation, or tools** | 🛠️ [Contributing Guide (CONTRIBUTING.md)](../CONTRIBUTING.md) |
 
 ---

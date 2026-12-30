@@ -13,9 +13,11 @@
 
 ## 🧪 Verification & Testing
 
-- [ ] Code passes test and compilation checks (`go test ./pkg/... -v`, `python3 -m py_compile ...`)
-- [ ] Tested locally on target / mock application
-- [ ] No regression on existing core tools (`smart_pipe`, `secret_scan`, `search_knowledge`, `aggregate_reports`, etc.)
+- [ ] Go checks pass (if Go code changed): `go vet ./pkg/... ./cmd/... ./tests/bench/... && go test -race ./pkg/... ./tests/bench/...`
+- [ ] Node MCP tests pass (if `npm/` changed): `node npm/test.js`
+- [ ] Python & skill checks pass (if scripts/skills changed): `python3 -m unittest tests/test_setup_mcp.py -v && python3 tools/validate_skills.py`
+- [ ] Shell syntax passes (if `.sh` changed): `bash -n setup.sh tools/update_tools.sh`
+- [ ] Tested locally / against the mock application (`examples/mock_vulnerable_app.py`) when applicable
 
 ---
 
