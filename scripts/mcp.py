@@ -41,6 +41,20 @@ if hasattr(sys.stderr, "reconfigure"):
         pass
 
 ANSI_REGEX = re.compile(r"\x1b\[[0-9;]*m")
+NPM_PKG_REGEX = re.compile(
+    r"^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(?:@[a-zA-Z0-9._^~>=<+-]+)?$"
+)
+
+
+def is_valid_npm_package(name: str) -> bool:
+    if not isinstance(name, str):
+        return False
+    cleaned = name.strip()
+    if not cleaned or cleaned != name or cleaned.startswith("-"):
+        return False
+    if ".." in cleaned or "://" in cleaned:
+        return False
+    return bool(NPM_PKG_REGEX.fullmatch(cleaned))
 
 def visible_len(text: str) -> int:
     return len(ANSI_REGEX.sub("", text))
@@ -142,14 +156,17 @@ def probe_mcp_server(name: str, config: dict, timeout_sec: float = 3.5) -> tuple
     if not cmd:
         return False, "No command specified", 0.0
 
-    resolved_cmd = shutil.which(cmd) or cmd
-    full_cmd = [resolved_cmd] + args
+    resolved_cmd = shutil.which(cmd)
+    if not resolved_cmd:
+        if Path(cmd).is_file():
+            resolved_cmd = str(Path(cmd))
+        else:
+            return False, f"'{cmd}' not found in PATH", 0.0
+
+    full_cmd = [resolved_cmd] + [str(a) for a in args]
     start_time = time.perf_counter()
 
     try:
-        if not shutil.which(cmd) and not Path(cmd).is_file():
-            return False, f"'{cmd}' not found in PATH", 0.0
-
         proc = subprocess.Popen(
             full_cmd,
             stdin=subprocess.PIPE,
@@ -157,7 +174,7 @@ def probe_mcp_server(name: str, config: dict, timeout_sec: float = 3.5) -> tuple
             stderr=subprocess.PIPE,
             env=env_vars,
             text=True,
-            shell=IS_WINDOWS,
+            shell=False,
             bufsize=1,
         )
 
@@ -309,12 +326,21 @@ def cmd_optimize(config_path: Path):
     
     npx_targets = []
     for name, s_cfg in active.items():
-        cmd = s_cfg.get("command", "")
-        args = s_cfg.get("args", [])
-        if cmd == "npx" and "-y" in args:
-            for a in args:
-                if a not in ["-y", "-p", "--quiet"]:
-                    npx_targets.append((name, a))
+        cmd = str(s_cfg.get("command", ""))
+        args = [str(a) for a in s_cfg.get("args", [])]
+        effective_args = None
+        if cmd.lower() in ("npx", "npx.cmd") and "-y" in args:
+            effective_args = args
+        elif cmd.lower() in ("cmd", "cmd.exe") and len(args) >= 3 and args[0].lower() == "/c" and args[1].lower() in ("npx", "npx.cmd") and "-y" in args[2:]:
+            effective_args = args[2:]
+
+        if effective_args:
+            for a in effective_args:
+                if a not in ("-y", "-p", "--quiet"):
+                    if is_valid_npm_package(a):
+                        npx_targets.append((name, a))
+                    else:
+                        print(f"  {UI.badge('WARN', 'warn')} Skipping invalid/unsafe npm package spec for '{name}': {a}")
                     break
 
     if not npx_targets:
@@ -336,9 +362,12 @@ def cmd_optimize(config_path: Path):
         return
 
     for name, pkg in npx_targets:
+        if not is_valid_npm_package(pkg):
+            print(f"  {UI.badge('WARN', 'warn')} Refusing to install unsafe package spec: {pkg}")
+            continue
         print(f"\n  {UI.badge('INSTALL', 'info')} Installing {UI.BOLD}{pkg}{UI.RESET} globally...")
         try:
-            res = subprocess.run([npm_path, "install", "-g", pkg], capture_output=True, text=True, shell=IS_WINDOWS)
+            res = subprocess.run([npm_path, "install", "-g", "--", pkg], capture_output=True, text=True, shell=False)
             if res.returncode == 0:
                 print(f"  {UI.badge('SUCCESS', 'ok')} Package {pkg} installed successfully.")
             else:
