@@ -100,56 +100,36 @@ docker compose exec cybermes cybermes "Assess https://example.com"
 
 ## Architecture
 
-### Cybermes MCP Architecture *(Primary Workflow)*
+### Cybermes MCP Flow *(Primary Workflow)*
 
 ```mermaid
-flowchart TB
-    Host["AI Client / IDE (15 Supported Hosts)"] <-->|"JSON-RPC 2.0 (stdio)"| Server["cybermes-mcp (Native Go Server)"]
-
-    subgraph Guard["Fail-Closed Security Boundary"]
-        direction LR
-        Scope["scope.yaml Validator"]
-        HTTP["httpguard (DNS Pinning, SSRF Never-List, Rate & Budget)"]
-        Root["os.OpenRoot Confinement & 0600 Storage"]
-    end
-
-    Server --> Guard
-
-    subgraph Core["Native Tool Pillars (43 Tools via doctor)"]
-        direction LR
-        Recon["Discovery & API Ingest (probe, crawl, subdomain, passive, openapi)"]
-        Audit["Active & Offline Audit (http_request, fuzz, idor, jwt, cors, race, nuclei)"]
-        Intel["Offline Knowledge & Skills (search_knowledge, 200+ SOPs)"]
-        Report["Verify & Reporting (compare, coverage, retest, aggregate, pdf, export)"]
-    end
-
-    Guard --> Core
-    Core --> ReconStore["recon/TARGET_SLUG/ (HMAC-Signed Captures)"]
-    Core --> ReportStore["reports/TARGET_SLUG/ (Verified Deliverables)"]
+flowchart TD
+    A["AI Client (15 Hosts)"] <-->|"JSON-RPC stdio"| B["cybermes-mcp"]
+    B --> C["Guard Layer"]
+    C --> D["43 Native Tools"]
+    D --> E["recon/ (HMAC 0600)"]
+    D --> F["reports/ (PoE 0-4)"]
 ```
 
-### Provenance & Proof-of-Exploitation (PoE 0–4) Gate
+- **Guard Layer (Fail-Closed):** Every request is checked against `scope.yaml`, routed through `httpguard` (DNS pinning, SSRF never-list, rate limits, persistent request budget), and confined to the workspace with `os.OpenRoot` (`0600` raw storage).
+- **4 Tool Pillars** *(live count via `npx -y cybermes-mcp doctor`)*:
+  - **Discovery & API Ingest:** probing, crawling, subdomain discovery, passive URLs, OpenAPI/Swagger/GraphQL ingestion.
+  - **Active & Offline Audit:** guarded HTTP requests, fuzzing, IDOR matrix, CORS/redirect/injection probes, race tests, JWT inspect, Nuclei.
+  - **Knowledge & Playbooks:** offline `search_knowledge` and 200+ security SOPs (`skills/`).
+  - **Verification & Reporting:** differential comparison, coverage frontier, retest, report aggregation, HTML/PDF export, signed evidence ZIP.
 
-```mermaid
-flowchart LR
-    Req["Guarded Capture"] --> Art["Raw Artifact (0600) + HMAC Manifest"]
-    Art --> Verify["cybermes_verify_evidence & cybermes_compare"]
-    Verify --> Gate{"Severity >= Medium?"}
-    Gate -->|"Yes: PoE >= 2 Required"| Finding["reports/SLUG/findings/*.md"]
-    Gate -->|"No: Info / Negative Test"| Notes["reports/SLUG/evidence/recon_notes.md"]
-    Finding --> Out["SUMMARY.md • report.html • PDF • Signed ZIP"]
-```
+### Evidence & PoE (0–4) Gate
+
+Every finding with `severity >= medium` must reference a provenanced capture under `recon/<TARGET_SLUG>/` with verbatim quotes verified by `cybermes_verify_evidence` and server-computed `cybermes_compare`:
+
+| Gate Outcome | Destination |
+| :--- | :--- |
+| **Confirmed (`PoE >= 2` for medium–critical)** | `reports/<SLUG>/findings/<severity>_<name>.md` → `SUMMARY.md`, `report.html`, PDF, signed ZIP |
+| **Informational / Negative Test** | `reports/<SLUG>/evidence/recon_notes.md` (kept out of `findings/`) |
 
 ### Standalone Hermes CLI Flow *(Optional)*
 
-```mermaid
-flowchart LR
-    CLI["Terminal / CI Input"] --> Agent["Hermes Agent"]
-    Agent --> GuardExec["scripts/guard_exec.sh (scope.yaml)"]
-    GuardExec --> Tools["Recon & Scan Binaries"]
-    Tools --> Pipe["smart_pipe (Token Filter)"]
-    Pipe --> Out["recon/ & reports/SLUG/"]
-```
+`Terminal / CI` → `Hermes Agent` → `scripts/guard_exec.sh` (`scope.yaml`) → recon/scan binaries → `smart_pipe` (token filter) → `recon/` & `reports/<SLUG>/`.
 
 ### MCP vs. Standalone CLI
 
