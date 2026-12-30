@@ -1010,6 +1010,25 @@ func TestFindProjectRoot(t *testing.T) {
 	if envRoot != root {
 		t.Errorf("Expected CYBERMES_ROOT to return %s, got %s", root, envRoot)
 	}
+
+	// Parent workspace containing a bare AGENTS.md must not shadow nested Cybermes repo
+	parentDir := t.TempDir()
+	nestedRepo := filepath.Join(parentDir, "Cybermes")
+	if err := os.MkdirAll(filepath.Join(nestedRepo, "knowledge"), 0755); err != nil {
+		t.Fatalf("failed to create nested repo: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(parentDir, "AGENTS.md"), []byte("parent"), 0644); err != nil {
+		t.Fatalf("failed to write parent AGENTS.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedRepo, "AGENTS.md"), []byte("cybermes"), 0644); err != nil {
+		t.Fatalf("failed to write nested AGENTS.md: %v", err)
+	}
+	if got := FindProjectRoot(parentDir); got != nestedRepo {
+		t.Errorf("Expected FindProjectRoot(%s) to discover nested %s, got %s", parentDir, nestedRepo, got)
+	}
+	if got := FindProjectRoot(filepath.Join(nestedRepo, "knowledge")); got != nestedRepo {
+		t.Errorf("Expected FindProjectRoot inside nested repo to return %s, got %s", nestedRepo, got)
+	}
 }
 
 func TestToolSubdomainDiscovery(t *testing.T) {

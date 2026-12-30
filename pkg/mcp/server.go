@@ -55,7 +55,29 @@ type Server struct {
 	}
 }
 
-func findRootUpwards(startDir string) string {
+func hasAgentsMD(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "AGENTS.md"))
+	return err == nil
+}
+
+// isCybermesRoot reports whether dir looks like the actual Cybermes repository root
+// (not a parent workspace directory that merely happens to contain its own AGENTS.md).
+func isCybermesRoot(dir string) bool {
+	if !hasAgentsMD(dir) {
+		return false
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "scope.yaml")); err == nil && !fi.IsDir() {
+		return true
+	}
+	for _, sub := range []string{"knowledge", "skills"} {
+		if fi, err := os.Stat(filepath.Join(dir, sub)); err == nil && fi.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func findRootUpwardsMatch(startDir string, match func(string) bool) string {
 	if startDir == "" {
 		return ""
 	}
@@ -64,7 +86,7 @@ func findRootUpwards(startDir string) string {
 		return ""
 	}
 	for {
-		if _, err := os.Stat(filepath.Join(dir, "AGENTS.md")); err == nil {
+		if match(dir) {
 			return dir
 		}
 		parent := filepath.Dir(dir)
@@ -76,29 +98,64 @@ func findRootUpwards(startDir string) string {
 	return ""
 }
 
-// FindProjectRoot locates the Cybermes root directory containing AGENTS.md using a multi-tiered search strategy.
-func FindProjectRoot(startDir string) string {
-	if root := findRootUpwards(startDir); root != "" {
+func findCybermesChild(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	for _, name := range []string{"Cybermes", "cybermes"} {
+		child := filepath.Join(absDir, name)
+		if isCybermesRoot(child) {
+			return child
+		}
+	}
+	return ""
+}
+
+func findRootUpwards(startDir string) string {
+	if root := findRootUpwardsMatch(startDir, isCybermesRoot); root != "" {
 		return root
 	}
+	return findRootUpwardsMatch(startDir, hasAgentsMD)
+}
 
+// FindProjectRoot locates the Cybermes root directory using a multi-tiered search strategy.
+// It prefers directories containing AGENTS.md alongside Cybermes markers (scope.yaml, knowledge/,
+// or skills/) before falling back to a bare AGENTS.md so parent multi-repo workspaces do not shadow
+// the nested Cybermes repository.
+func FindProjectRoot(startDir string) string {
+	candidates := make([]string, 0, 6)
+	if startDir != "" {
+		candidates = append(candidates, startDir)
+	}
 	for _, envKey := range []string{"CYBERMES_ROOT", "CYBERMES_WORKSPACE", "CYBERMES_DIR"} {
 		if envVal := strings.TrimSpace(os.Getenv(envKey)); envVal != "" {
-			if root := findRootUpwards(envVal); root != "" {
-				return root
-			}
+			candidates = append(candidates, envVal)
 		}
 	}
-
 	if cwd, err := os.Getwd(); err == nil {
-		if root := findRootUpwards(cwd); root != "" {
+		candidates = append(candidates, cwd)
+	}
+	if exePath, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Dir(exePath))
+	}
+
+	// Pass 1: exact Cybermes repository root (upwards, then direct Cybermes/ child).
+	for _, c := range candidates {
+		if root := findRootUpwardsMatch(c, isCybermesRoot); root != "" {
 			return root
 		}
+		if child := findCybermesChild(c); child != "" {
+			return child
+		}
 	}
 
-	if exePath, err := os.Executable(); err == nil {
-		exeDir := filepath.Dir(exePath)
-		if root := findRootUpwards(exeDir); root != "" {
+	// Pass 2: legacy fallback matching bare AGENTS.md upwards.
+	for _, c := range candidates {
+		if root := findRootUpwardsMatch(c, hasAgentsMD); root != "" {
 			return root
 		}
 	}
