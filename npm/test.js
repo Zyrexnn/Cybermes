@@ -902,5 +902,59 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
   }
   console.log('  -> PASS: 3-Step Install/Uninstall UX and --json contracts verified.');
 
-  console.log('\n[SUCCESS] All 24 cybermes-mcp test suites passed cleanly with 0 errors!\n');
+  // Test 25: --json Contracts & Corrupted Config Resilience (status, doctor, tools, skills, config)
+  console.log('[TEST 25/25] Testing --json Contracts & Corrupted Config Resilience...');
+  const stTmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cybermes-st-json-'));
+  try {
+    const stEnv = makeIsolatedEnv(stTmpHome);
+    const corruptGemini = path.join(stTmpHome, '.gemini', 'config', 'mcp_config.json');
+    fs.mkdirSync(path.dirname(corruptGemini), { recursive: true });
+    fs.writeFileSync(corruptGemini, '{ broken json', 'utf8');
+
+    // 1. status --json (including corrupted config resilience)
+    const stJsonRes = spawnSync(process.execPath, [SCRIPT_PATH, 'status', '--json'], { encoding: 'utf8', env: stEnv });
+    assert.strictEqual(stJsonRes.status, 0, stJsonRes.stderr);
+    assert(!/\x1b\[/.test(stJsonRes.stdout), 'status --json must have zero ANSI');
+    const stJson = JSON.parse(stJsonRes.stdout);
+    assert.strictEqual(stJson.summary.supported, 15);
+    assert.strictEqual(stJson.summary.corrupted, 1);
+    const gemRow = stJson.clients.find(c => c.id === 'gemini');
+    assert.strictEqual(gemRow.status, 'corrupt');
+
+    // 2. doctor --json on same corrupted home
+    const docJsonRes = spawnSync(process.execPath, [SCRIPT_PATH, 'doctor', '--json'], { encoding: 'utf8', env: stEnv });
+    assert.strictEqual(docJsonRes.status, 0, docJsonRes.stderr);
+    assert(!/\x1b\[/.test(docJsonRes.stdout), 'doctor --json must have zero ANSI');
+    const docJson = JSON.parse(docJsonRes.stdout);
+    assert.strictEqual(docJson.healthy, false);
+    assert.strictEqual(docJson.clients.corrupted, 1);
+    assert(typeof docJson.nodeSupported === 'boolean');
+
+    // 3. config list --json
+    const cfgJsonRes = spawnSync(process.execPath, [SCRIPT_PATH, 'config', 'list', '--json'], { encoding: 'utf8', env: stEnv });
+    assert.strictEqual(cfgJsonRes.status, 0, cfgJsonRes.stderr);
+    const cfgJson = JSON.parse(cfgJsonRes.stdout);
+    assert(typeof cfgJson.rateLimit !== 'undefined', 'config list --json must include rateLimit');
+  } finally {
+    try { fs.rmSync(stTmpHome, { recursive: true, force: true }); } catch (_) {}
+  }
+
+  // 4. tools --json
+  const toolsJsonRes = spawnSync(process.execPath, [SCRIPT_PATH, 'tools', '--json'], { encoding: 'utf8' });
+  assert.strictEqual(toolsJsonRes.status, 0);
+  const toolsJson = JSON.parse(toolsJsonRes.stdout);
+  assert.strictEqual(toolsJson.totalTools, 43);
+  assert(Array.isArray(toolsJson.tools) && toolsJson.tools.length === 43);
+  assert(Array.isArray(toolsJson.resources) && toolsJson.resources.length >= 5);
+  assert(Array.isArray(toolsJson.prompts) && toolsJson.prompts.length >= 6);
+
+  // 5. skills --json
+  const skillsJsonRes = spawnSync(process.execPath, [SCRIPT_PATH, 'skills', 'jwt', '--json'], { encoding: 'utf8' });
+  assert.strictEqual(skillsJsonRes.status, 0);
+  const skillsJson = JSON.parse(skillsJsonRes.stdout);
+  assert.strictEqual(skillsJson.query, 'jwt');
+  assert(Array.isArray(skillsJson.skills));
+  console.log('  -> PASS: All command --json contracts and corrupted-config resilience verified.');
+
+  console.log('\n[SUCCESS] All 25 cybermes-mcp test suites passed cleanly with 0 errors!\n');
 })();

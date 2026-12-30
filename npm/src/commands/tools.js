@@ -1,6 +1,7 @@
 /**
  * npm/src/commands/tools.js
- * Visual matrix of all registered Cybermes MCP tools, descriptions, and autoApprove status.
+ * Visual matrix of all registered Cybermes MCP tools, safety tiers, and autoApprove status,
+ * with machine-readable --json output for AI agents.
  * 100% Zero external dependencies.
  */
 
@@ -282,37 +283,73 @@ const TOOLS_CATALOG = [
   },
 ];
 
-async function runTools() {
-  printHeader('CYBERMES MCP — CAPABILITY & TOOL MATRIX', `Package: cybermes-mcp v${VERSION} | Total Tools: ${TOOLS_CATALOG.length}`);
+const MCP_RESOURCES = [
+  { uri: 'cybermes://skills/index', description: 'Complete index of offensive playbook SOPs' },
+  { uri: 'cybermes://reports/index', description: 'Summary index of all target assessments' },
+  { uri: 'cybermes://knowledge/cheatsheets', description: 'Curated cheatsheets and payload index' },
+  { uri: 'skills://{skill_name}', description: 'Read-only direct URI access to playbook SOPs' },
+  { uri: 'reports://{target}/summary', description: 'Read-only direct URI access to target summary' },
+];
 
-  console.log(`  ${ANSI.bold}${'TOOL NAME'.padEnd(30)} ${'CATEGORY'.padEnd(24)} ${'AUTO-APPROVE'}${ANSI.reset}`);
+const MCP_PROMPTS = [
+  { name: 'cybermes_hunt', description: 'Fail-closed autonomous hunting workflow' },
+  { name: 'cybermes_triage', description: 'PoE 2-4 triage & differential verification checklist' },
+  { name: 'cybermes_api_audit', description: 'REST/GraphQL/OpenAPI full-surface audit SOP' },
+  { name: 'cybermes_idor_matrix', description: 'Dual-account BOLA/IDOR differential matrix' },
+  { name: 'cybermes_403_bypass', description: '403/WAF bypass & normalization playbook' },
+  { name: 'cybermes_ai_prompt_injection_audit', description: 'OWASP LLM01 / ASI01-ASI10 prompt injection SOP' },
+];
+
+function formatSafetyTag(safety) {
+  if (safety === 'active-probe') return `${ANSI.crimson}[active-probe]${ANSI.reset}`;
+  if (safety === 'write') return `${ANSI.yellow}[write]       ${ANSI.reset}`;
+  return `${ANSI.green}[read-only]   ${ANSI.reset}`;
+}
+
+async function runTools(options = {}) {
+  const enrichedTools = TOOLS_CATALOG.map((tool) => ({
+    ...tool,
+    autoApprove: DEFAULT_AUTO_APPROVE.includes(tool.name),
+  }));
+
+  if (options && options.json) {
+    console.log(JSON.stringify({
+      version: VERSION,
+      totalTools: enrichedTools.length,
+      tools: enrichedTools,
+      resources: MCP_RESOURCES,
+      prompts: MCP_PROMPTS,
+    }, null, 2));
+    return;
+  }
+
+  printHeader('CYBERMES MCP -- CAPABILITY & TOOL MATRIX', `Package: cybermes-mcp v${VERSION} | Total Tools: ${enrichedTools.length}`, options);
+
+  console.log(`  ${ANSI.bold}${'TOOL NAME'.padEnd(30)} ${'SAFETY'.padEnd(15)} ${'AUTO-APPROVE'}${ANSI.reset}`);
   printDivider(74);
 
-  for (const tool of TOOLS_CATALOG) {
-    const isAutoApproved = DEFAULT_AUTO_APPROVE.includes(tool.name);
-    const autoBadge = isAutoApproved ? `${ANSI.green}✔ Enabled${ANSI.reset}` : `${ANSI.yellow}○ Ask User${ANSI.reset}`;
-    console.log(`  ${ANSI.cyan}${tool.name.padEnd(30)}${ANSI.reset} ${ANSI.gray}${tool.category.padEnd(24)}${ANSI.reset} ${autoBadge}`);
+  for (const tool of enrichedTools) {
+    const autoBadge = tool.autoApprove ? `${ANSI.green}[AUTO]${ANSI.reset}` : `${ANSI.yellow}[ASK] ${ANSI.reset}`;
+    console.log(`  ${ANSI.cyan}${tool.name.padEnd(30)}${ANSI.reset} ${formatSafetyTag(tool.safety)} ${autoBadge} ${ANSI.dim}(${tool.category})${ANSI.reset}`);
     console.log(`    ${ANSI.dim}${tool.description}${ANSI.reset}`);
   }
 
   printDivider(74);
   console.log(`  ${ANSI.bold}MCP RESOURCES:${ANSI.reset}`);
-  console.log(`    ${ANSI.purple}cybermes://skills/index${ANSI.reset}            - Complete index of offensive playbook SOPs`);
-  console.log(`    ${ANSI.purple}cybermes://reports/index${ANSI.reset}           - Summary index of all target assessments`);
-  console.log(`    ${ANSI.purple}cybermes://knowledge/cheatsheets${ANSI.reset}   - Curated cheatsheets and payload index`);
-  console.log(`    ${ANSI.purple}skills://{skill_name}${ANSI.reset}              - Read-only direct URI access to playbook SOPs`);
-  console.log(`    ${ANSI.purple}reports://{target}/summary${ANSI.reset}        - Read-only direct URI access to target summary`);
+  for (const r of MCP_RESOURCES) {
+    console.log(`    ${ANSI.purple}${r.uri.padEnd(34)}${ANSI.reset} - ${r.description}`);
+  }
 
   console.log(`\n  ${ANSI.bold}MCP PROMPT TEMPLATES:${ANSI.reset}`);
-  console.log(`    ${ANSI.teal}cybermes_hunt${ANSI.reset}                       - Fail-closed autonomous hunting workflow`);
-  console.log(`    ${ANSI.teal}cybermes_triage${ANSI.reset}                     - PoE 2-4 triage & differential verification checklist`);
-  console.log(`    ${ANSI.teal}cybermes_api_audit${ANSI.reset}                  - REST/GraphQL/OpenAPI full-surface audit SOP`);
-  console.log(`    ${ANSI.teal}cybermes_idor_matrix${ANSI.reset}                - Dual-account BOLA/IDOR differential matrix`);
-  console.log(`    ${ANSI.teal}cybermes_403_bypass${ANSI.reset}                 - 403/WAF bypass & normalization playbook`);
-  console.log(`    ${ANSI.teal}cybermes_ai_prompt_injection_audit${ANSI.reset}  - OWASP LLM01 / ASI01-ASI10 prompt injection SOP\n`);
+  for (const p of MCP_PROMPTS) {
+    console.log(`    ${ANSI.teal}${p.name.padEnd(34)}${ANSI.reset} - ${p.description}`);
+  }
+  console.log('');
 }
 
 module.exports = {
   runTools,
-  TOOLS_CATALOG
+  TOOLS_CATALOG,
+  MCP_RESOURCES,
+  MCP_PROMPTS,
 };

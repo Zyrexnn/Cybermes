@@ -5,14 +5,17 @@
  */
 
 const { execSync } = require('child_process');
-const { ANSI, printBanner, printDivider, badge, padVisible } = require('../utils/ui');
+const { ANSI, paint, supportsColor, printBanner, printDivider, badge, padVisible } = require('../utils/ui');
 const { VERSION, getOrDownloadBinary, pruneOldBinaries, testBinaryExecution } = require('../utils/binary');
 const { fetchLatestNpmVersion, compareSemver } = require('../utils/updater');
 
 function printStatusBox(current, latest, statusLabel, statusColor = ANSI.green) {
   const width = 74;
   const innerWidth = width - 4;
-  console.log(`  ${ANSI.cyan}╭${'─'.repeat(innerWidth)}╮${ANSI.reset}`);
+  const color = supportsColor();
+  const border = (s) => paint('crimson', s, color);
+
+  console.log(`  ${border('╭' + '─'.repeat(innerWidth) + '╮')}`);
 
   const rows = [
     `  ${ANSI.gray}Installed Version :${ANSI.reset} ${ANSI.bold}v${current}${ANSI.reset}`,
@@ -21,14 +24,14 @@ function printStatusBox(current, latest, statusLabel, statusColor = ANSI.green) 
   ];
 
   for (const r of rows) {
-    console.log(`  ${ANSI.cyan}│${ANSI.reset}${padVisible(r, innerWidth)}${ANSI.cyan}│${ANSI.reset}`);
+    console.log(`  ${border('│')}${padVisible(r, innerWidth)}${border('│')}`);
   }
 
-  console.log(`  ${ANSI.cyan}╰${'─'.repeat(innerWidth)}╯${ANSI.reset}\n`);
+  console.log(`  ${border('╰' + '─'.repeat(innerWidth) + '╯')}\n`);
 }
 
 async function runUpdate(options = {}) {
-  printBanner('Universal MCP Updater & Engine Synchronizer');
+  printBanner('Universal MCP Updater & Engine Synchronizer', options);
 
   process.stdout.write(`  ${badge('CHECKING', 'info')} Querying npm registry for latest release... `);
 
@@ -47,7 +50,7 @@ async function runUpdate(options = {}) {
 
   if (!hasUpdate && !options.force) {
     printStatusBox(VERSION, latestVersion, 'UP TO DATE (Running Latest)', ANSI.green);
-    console.log(`  ${ANSI.teal}✨ Everything is up to date!${ANSI.reset} No action required.`);
+    console.log(`  ${ANSI.teal}[OK] Everything is up to date!${ANSI.reset} No action required.`);
     console.log(`  ${ANSI.dim}Use --force to re-download native engine binaries and refresh cache.${ANSI.reset}\n`);
     return;
   }
@@ -59,7 +62,7 @@ async function runUpdate(options = {}) {
   }
 
   if (options.dryRun) {
-    console.log(`  ${badge('DRY RUN', 'warn')} ${ANSI.gray}Simulation mode active — No files or packages will be modified.${ANSI.reset}\n`);
+    console.log(`  ${badge('DRY RUN', 'warn')} ${ANSI.gray}Simulation mode active -- No files or packages will be modified.${ANSI.reset}\n`);
     return;
   }
 
@@ -98,7 +101,7 @@ async function runUpdate(options = {}) {
   }
 
   printDivider(74);
-  console.log(`\n  ${ANSI.green}${ANSI.bold}✔ Cybermes MCP update completed successfully!${ANSI.reset}`);
+  console.log(`\n  ${ANSI.green}${ANSI.bold}[OK] Cybermes MCP update completed successfully!${ANSI.reset}`);
   console.log(`  ${ANSI.gray}Run ${ANSI.cyan}cybermes-mcp doctor${ANSI.gray} to run end-to-end diagnostic checks.${ANSI.reset}\n`);
 }
 

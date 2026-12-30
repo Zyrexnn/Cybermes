@@ -1,19 +1,28 @@
 /**
  * npm/src/commands/config.js
- * CLI command to view and edit ~/.cybermes/config.json
+ * CLI command to view and edit ~/.cybermes/config.json,
+ * with machine-readable --json output for AI agents.
  * 100% Zero external dependencies.
  */
 
 const { ANSI, printHeader, printDivider, badge } = require('../utils/ui');
-const { loadConfig, saveConfig, setConfigValue, getConfigValue, resetConfig, getConfigPath } = require('../utils/config-store');
+const { loadConfig, setConfigValue, getConfigValue, resetConfig, getConfigPath } = require('../utils/config-store');
 
-async function runConfig(args = []) {
-  const action = (args[0] || 'list').toLowerCase();
+async function runConfig(args = [], options = {}) {
+  const uxFlags = new Set(['--json', '--compact', '--no-banner', '--yes', '-y']);
+  const cleanArgs = (args || []).filter((a) => !uxFlags.has(a));
+  const action = (cleanArgs[0] || 'list').toLowerCase();
   const configPath = getConfigPath();
+  const isJson = Boolean(options && options.json);
 
   if (action === 'list' || action === 'show') {
-    printHeader('CYBERMES MCP — CONFIGURATION', `Store: ${configPath}`);
     const cfg = loadConfig();
+    if (isJson) {
+      console.log(JSON.stringify(cfg, null, 2));
+      return;
+    }
+
+    printHeader('CYBERMES MCP -- CONFIGURATION', `Store: ${configPath}`, options);
 
     if (cfg.error) {
       console.log(`  ${badge('ERROR', 'error')} ${cfg.error}\n`);
@@ -38,39 +47,67 @@ async function runConfig(args = []) {
   }
 
   if (action === 'get') {
-    const key = args[1];
+    const key = cleanArgs[1];
     if (!key) {
-      console.log(`  ${badge('USAGE', 'warn')} ${ANSI.cyan}cybermes-mcp config get <key>${ANSI.reset}\n`);
+      if (isJson) {
+        console.log(JSON.stringify({ error: 'Missing config key' }, null, 2));
+      } else {
+        console.log(`  ${badge('USAGE', 'warn')} ${ANSI.cyan}cybermes-mcp config get <key>${ANSI.reset}\n`);
+      }
       return;
     }
     const val = getConfigValue(key);
+    if (isJson) {
+      console.log(JSON.stringify({ key, value: val }, null, 2));
+      return;
+    }
     console.log(typeof val === 'object' ? JSON.stringify(val, null, 2) : String(val));
     return;
   }
 
   if (action === 'set') {
-    const key = args[1];
-    const val = args.slice(2).join(' ');
+    const key = cleanArgs[1];
+    const val = cleanArgs.slice(2).join(' ');
     if (!key || val === undefined || val === '') {
-      console.log(`  ${badge('USAGE', 'warn')} ${ANSI.cyan}cybermes-mcp config set <key> <value>${ANSI.reset}\n`);
+      if (isJson) {
+        console.log(JSON.stringify({ error: 'Usage: cybermes-mcp config set <key> <value>' }, null, 2));
+      } else {
+        console.log(`  ${badge('USAGE', 'warn')} ${ANSI.cyan}cybermes-mcp config set <key> <value>${ANSI.reset}\n`);
+      }
       return;
     }
     try {
       setConfigValue(key, val);
-      console.log(`  ${badge('UPDATED', 'success')} Configuration updated: ${ANSI.cyan}${key}${ANSI.reset} = ${ANSI.white}${val}${ANSI.reset}\n`);
+      if (isJson) {
+        console.log(JSON.stringify({ updated: true, key, value: getConfigValue(key) }, null, 2));
+      } else {
+        console.log(`  ${badge('UPDATED', 'success')} Configuration updated: ${ANSI.cyan}${key}${ANSI.reset} = ${ANSI.white}${val}${ANSI.reset}\n`);
+      }
     } catch (err) {
-      console.log(`  ${badge('ERROR', 'error')} ${err.message}\n`);
+      if (isJson) {
+        console.log(JSON.stringify({ updated: false, error: err.message }, null, 2));
+      } else {
+        console.log(`  ${badge('ERROR', 'error')} ${err.message}\n`);
+      }
     }
     return;
   }
 
   if (action === 'reset') {
     resetConfig();
-    console.log(`  ${badge('RESET', 'success')} Configuration restored to default values.\n`);
+    if (isJson) {
+      console.log(JSON.stringify({ reset: true, config: loadConfig() }, null, 2));
+    } else {
+      console.log(`  ${badge('RESET', 'success')} Configuration restored to default values.\n`);
+    }
     return;
   }
 
-  console.log(`  ${badge('UNKNOWN ACTION', 'warn')} ${action}. Use ${ANSI.cyan}cybermes-mcp config list${ANSI.reset} or ${ANSI.cyan}cybermes-mcp help config${ANSI.reset}\n`);
+  if (isJson) {
+    console.log(JSON.stringify({ error: `Unknown action: ${action}` }, null, 2));
+  } else {
+    console.log(`  ${badge('UNKNOWN ACTION', 'warn')} ${action}. Use ${ANSI.cyan}cybermes-mcp config list${ANSI.reset} or ${ANSI.cyan}cybermes-mcp help config${ANSI.reset}\n`);
+  }
 }
 
 module.exports = {
