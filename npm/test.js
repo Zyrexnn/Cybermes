@@ -846,5 +846,61 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
   assert(noBannerHelp.stdout.includes('USAGE:'), 'Help body must still render with --no-banner');
   console.log('  -> PASS: Global UX flags and public exports verified.');
 
-  console.log('\n[SUCCESS] All 23 cybermes-mcp test suites passed cleanly with 0 errors!\n');
+  // Test 24: Guided 3-Step Install/Uninstall UX & --json Contracts
+  console.log('[TEST 24/24] Testing 3-Step Install/Uninstall UX & --json Contracts...');
+  // 1. Install --json returns valid structured JSON with zero ANSI
+  const instJsonRes = spawnSync(
+    process.execPath,
+    [SCRIPT_PATH, 'install', '--gemini', '--global', '--force', '--dry-run', '--json'],
+    { encoding: 'utf8' }
+  );
+  assert.strictEqual(instJsonRes.status, 0, instJsonRes.stderr);
+  assert(!/\x1b\[/.test(instJsonRes.stdout), 'install --json must contain zero ANSI');
+  const instData = JSON.parse(instJsonRes.stdout);
+  assert.strictEqual(instData.dryRun, true);
+  assert.strictEqual(instData.mode, 'global');
+  assert.strictEqual(instData.summary.injected, 1);
+  assert.strictEqual(instData.results[0].id, 'gemini');
+  assert(Array.isArray(instData.nextSteps) && instData.nextSteps.length > 0);
+
+  // 2. Uninstall --json returns valid structured JSON
+  const uninstJsonRes = spawnSync(
+    process.execPath,
+    [SCRIPT_PATH, 'uninstall', '--all', '--dry-run', '--json'],
+    { encoding: 'utf8' }
+  );
+  assert.strictEqual(uninstJsonRes.status, 0, uninstJsonRes.stderr);
+  assert(!/\x1b\[/.test(uninstJsonRes.stdout), 'uninstall --json must contain zero ANSI');
+  const uninstData = JSON.parse(uninstJsonRes.stdout);
+  assert.strictEqual(uninstData.dryRun, true);
+  assert(typeof uninstData.summary.removed === 'number');
+  assert(Array.isArray(uninstData.results));
+
+  // 3. Human install flow displays numbered step headers [1/3], [2/3], [3/3] and does not hang on non-TTY
+  const instHumanRes = spawnSync(
+    process.execPath,
+    [SCRIPT_PATH, 'install', '--gemini', '--global', '--force', '--dry-run'],
+    { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 5000 }
+  );
+  assert.strictEqual(instHumanRes.status, 0);
+  assert(instHumanRes.stdout.includes('[1/3]'), 'Install must show step [1/3]');
+  assert(instHumanRes.stdout.includes('[2/3]'), 'Install must show step [2/3]');
+  assert(instHumanRes.stdout.includes('[3/3]'), 'Install must show step [3/3]');
+
+  // 4. Non-TTY install without explicit flags prints explicit [NON-INTERACTIVE] notice and exits cleanly
+  const nonTtyInstallHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cybermes-nontty-inst-'));
+  try {
+    const nonTtyInst = spawnSync(
+      process.execPath,
+      [SCRIPT_PATH, 'install', '--dry-run'],
+      { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 5000, env: makeIsolatedEnv(nonTtyInstallHome) }
+    );
+    assert.strictEqual(nonTtyInst.status, 0, nonTtyInst.stderr);
+    assert(nonTtyInst.stdout.includes('[NON-INTERACTIVE]'), 'Non-TTY install without flags must display [NON-INTERACTIVE] notice');
+  } finally {
+    try { fs.rmSync(nonTtyInstallHome, { recursive: true, force: true }); } catch (_) {}
+  }
+  console.log('  -> PASS: 3-Step Install/Uninstall UX and --json contracts verified.');
+
+  console.log('\n[SUCCESS] All 24 cybermes-mcp test suites passed cleanly with 0 errors!\n');
 })();

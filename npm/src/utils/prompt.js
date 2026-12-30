@@ -5,7 +5,7 @@
  */
 
 const readline = require('readline');
-const { ANSI } = require('./ui');
+const { ANSI, RAW_ANSI, paint, supportsColor } = require('./ui');
 
 function getTerminalWidth() {
   return (process.stdout && process.stdout.columns) ? process.stdout.columns : 80;
@@ -66,23 +66,24 @@ function promptRadio(title, options, defaultIndex = 0) {
         readline.moveCursor(process.stdout, 0, -lastRenderedLineCount);
       }
 
+      const color = supportsColor();
       let linesRendered = 0;
       function writeLine(str = '') {
         process.stdout.write(`\x1b[2K\r${str}\n`);
         linesRendered++;
       }
 
-      writeLine(`  ${ANSI.bold}${ANSI.cyan}? ${cleanTitle}:${ANSI.reset}`);
-      writeLine(`    ${ANSI.dim}Use [↑/↓] to navigate, [Enter] to select${ANSI.reset}`);
+      writeLine(`  ${paint(RAW_ANSI.bold + RAW_ANSI.crimson, '>', color)} ${paint(RAW_ANSI.bold + RAW_ANSI.white, cleanTitle + ':', color)}`);
+      writeLine(`    ${paint('dim', 'Use [↑/↓] to navigate, [Enter] to select, [Ctrl+C] to abort', color)}`);
 
       options.forEach((opt, idx) => {
         const isCurrent = idx === cursor;
-        const pointer = isCurrent ? `${ANSI.cyan}❯${ANSI.reset}` : ' ';
-        const radio = isCurrent ? `${ANSI.green}(•)${ANSI.reset}` : `${ANSI.darkGray}( )${ANSI.reset}`;
-        const nameStr = isCurrent 
-          ? `${ANSI.bold}${ANSI.white}${opt.name}${ANSI.reset}` 
-          : `${ANSI.gray}${opt.name}${ANSI.reset}`;
-        const descStr = opt.desc ? ` ${ANSI.dim}${opt.desc}${ANSI.reset}` : '';
+        const pointer = isCurrent ? paint('crimson', '❯', color) : ' ';
+        const radio = isCurrent ? paint('green', '(•)', color) : paint('darkGray', '( )', color);
+        const nameStr = isCurrent
+          ? paint(RAW_ANSI.bold + RAW_ANSI.white, opt.name, color)
+          : paint('gray', opt.name, color);
+        const descStr = opt.desc ? ' ' + paint('dim', opt.desc, color) : '';
 
         writeLine(`  ${pointer} ${radio} ${nameStr}${descStr}`);
       });
@@ -130,7 +131,7 @@ function promptRadio(title, options, defaultIndex = 0) {
 /**
  * Multi-select checkbox prompt.
  * @param {string} title
- * @param {Array<{id: string, name: string, checked: boolean, installed?: boolean, path?: string}>} items
+ * @param {Array<{id: string, name: string, checked: boolean, installed?: boolean, configured?: boolean, path?: string}>} items
  * @param {string} subtitle
  * @returns {Promise<Array<string>>} Selected item IDs
  */
@@ -164,6 +165,7 @@ function promptCheckbox(title, items, subtitle = '') {
         readline.moveCursor(process.stdout, 0, -lastRenderedLineCount);
       }
 
+      const color = supportsColor();
       let linesRendered = 0;
       function writeLine(str = '') {
         process.stdout.write(`\x1b[2K\r${str}\n`);
@@ -171,28 +173,31 @@ function promptCheckbox(title, items, subtitle = '') {
       }
 
       const termWidth = getTerminalWidth();
-      const maxPathLen = Math.max(20, termWidth - 48);
+      const maxPathLen = Math.max(20, termWidth - 52);
 
-      writeLine(`  ${ANSI.bold}${ANSI.cyan}? ${cleanTitle}:${ANSI.reset}`);
+      writeLine(`  ${paint(RAW_ANSI.bold + RAW_ANSI.crimson, '>', color)} ${paint(RAW_ANSI.bold + RAW_ANSI.white, cleanTitle + ':', color)}`);
       if (subtitle) {
-        writeLine(`    ${ANSI.teal}${subtitle}${ANSI.reset}`);
+        writeLine(`    ${paint('cyan', subtitle, color)}`);
       }
-      writeLine(`    ${ANSI.dim}Use [↑/↓] to navigate, [Space] to toggle, [a] to select all, [Enter] to confirm${ANSI.reset}`);
+      writeLine(`    ${paint('dim', 'Use [↑/↓] move, [Space] toggle, [a] toggle all, [Enter] confirm', color)}`);
 
       state.forEach((item, idx) => {
         const isCurrent = idx === cursor;
-        const pointer = isCurrent ? `${ANSI.cyan}❯${ANSI.reset}` : ' ';
-        const box = item.checked ? `${ANSI.green}☒${ANSI.reset}` : `${ANSI.darkGray}☐${ANSI.reset}`;
-        const nameStr = isCurrent 
-          ? `${ANSI.bold}${ANSI.white}${item.name.padEnd(28)}${ANSI.reset}` 
-          : `${ANSI.gray}${item.name.padEnd(28)}${ANSI.reset}`;
-        
+        const pointer = isCurrent ? paint('crimson', '❯', color) : ' ';
+        const box = item.checked ? paint('green', '[x]', color) : paint('darkGray', '[ ]', color);
+        const nameStr = isCurrent
+          ? paint(RAW_ANSI.bold + RAW_ANSI.white, item.name.padEnd(28), color)
+          : paint('gray', item.name.padEnd(28), color);
+
         let pathBadge = '';
-        if (item.installed) {
+        if (item.configured) {
           const displayPath = truncatePath(item.path, maxPathLen);
-          pathBadge = `${ANSI.teal}(Detected)${ANSI.reset} ${ANSI.dim}${displayPath}${ANSI.reset}`;
+          pathBadge = `${paint('green', '[CONFIGURED]', color)} ${paint('dim', displayPath, color)}`;
+        } else if (item.installed) {
+          const displayPath = truncatePath(item.path, maxPathLen);
+          pathBadge = `${paint('cyan', '[DETECTED]  ', color)} ${paint('dim', displayPath, color)}`;
         } else {
-          pathBadge = `${ANSI.darkGray}(Not installed)${ANSI.reset}`;
+          pathBadge = paint('darkGray', '[NOT FOUND] ', color);
         }
 
         writeLine(`  ${pointer} ${box} ${nameStr} ${pathBadge}`);
