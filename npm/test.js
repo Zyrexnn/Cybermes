@@ -956,5 +956,23 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
   assert(Array.isArray(skillsJson.skills));
   console.log('  -> PASS: All command --json contracts and corrupted-config resilience verified.');
 
-  console.log('\n[SUCCESS] All 25 cybermes-mcp test suites passed cleanly with 0 errors!\n');
+  // Test 26: Help Overhaul, AI-Agent Quickstart & help --json Schema
+  console.log('[TEST 26/26] Testing Help Overhaul, AI-Agent Quickstart & help --json Schema...');
+  const helpJsonRes = spawnSync(process.execPath, [SCRIPT_PATH, 'help', '--json'], { encoding: 'utf8' });
+  assert.strictEqual(helpJsonRes.status, 0, helpJsonRes.stderr);
+  assert(!/\x1b\[/.test(helpJsonRes.stdout), 'help --json must contain zero ANSI');
+  const helpJson = JSON.parse(helpJsonRes.stdout);
+  assert.strictEqual(helpJson.name, 'cybermes-mcp');
+  assert(Array.isArray(helpJson.commands) && helpJson.commands.length >= 9);
+  assert(Array.isArray(helpJson.agentQuickstart) && helpJson.agentQuickstart.length >= 3);
+
+  const helpTextRes = spawnSync(process.execPath, [SCRIPT_PATH, 'help'], { encoding: 'utf8' });
+  assert.strictEqual(helpTextRes.status, 0);
+  assert(helpTextRes.stdout.includes('AI AGENT / NON-INTERACTIVE SETUP'), 'Help must document AI agent setup flow');
+  assert(helpTextRes.stdout.includes('--json'), 'Help must document --json flag');
+  assert(helpTextRes.stdout.includes('--compact'), 'Help must document --compact flag');
+  assert(helpTextRes.stdout.includes('--no-banner'), 'Help must document --no-banner flag');
+  console.log('  -> PASS: Help overhaul, AI-agent quickstart, and help --json verified.');
+
+  console.log('\n[SUCCESS] All 26 cybermes-mcp test suites passed cleanly with 0 errors!\n');
 })();
