@@ -122,8 +122,14 @@ function collectClientTelemetry(opts = {}) {
 function resolveBannerMode(opts = {}) {
   const env = opts.env !== undefined ? opts.env : process.env;
   if (opts.json || opts.noBanner) return 'none';
+  if (env && (env.CYBERMES_NO_BANNER === '1' || env.CYBERMES_NO_BANNER === 'true')) {
+    return 'none';
+  }
   if (opts.compact) return 'compact';
-  if (env && (env.CYBERMES_NO_BANNER === '1' || env.CYBERMES_NO_BANNER === 'true' || env.CI === '1' || env.CI === 'true')) {
+  if (opts.forceBanner || (env && (env.FORCE_BANNER === '1' || env.FORCE_BANNER === 'true'))) {
+    return 'full';
+  }
+  if (env && (env.CI === '1' || env.CI === 'true')) {
     return 'compact';
   }
 

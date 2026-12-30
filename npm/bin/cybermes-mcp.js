@@ -49,7 +49,10 @@ function parseTargetClients(args) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const firstArg = (args[0] || '').toLowerCase();
+  const globalUxFlagSet = new Set(['--json', '--compact', '--no-banner', '--yes', '-y']);
+  const cmdIndex = args.findIndex((a) => !globalUxFlagSet.has(a.toLowerCase()));
+  const firstArg = cmdIndex >= 0 ? args[cmdIndex].toLowerCase() : '';
+  const subArgs = cmdIndex >= 0 ? args.slice(cmdIndex + 1) : [];
   const targetClients = parseTargetClients(args);
   const useGlobal = (args.includes('--global') || args.includes('-g')) ? true : (args.includes('--npx') ? false : undefined);
   const useNpx = args.includes('--npx');
@@ -64,7 +67,7 @@ async function main() {
 
   // 1. Help Commands: -help, --help, -h, help, help <cmd>
   if (firstArg === 'help' || firstArg === '-help' || firstArg === '--help' || firstArg === '-h') {
-    runHelp(args.slice(1), uxOpts);
+    runHelp(subArgs, uxOpts);
     return;
   }
 
@@ -106,13 +109,13 @@ async function main() {
 
   // 6. Skills SOP Search: skills
   if (firstArg === 'skills' || firstArg === '--skills') {
-    await runSkills(args.slice(1), uxOpts);
+    await runSkills(subArgs, uxOpts);
     return;
   }
 
   // 7. Config Manager: config
   if (firstArg === 'config') {
-    await runConfig(args.slice(1), uxOpts);
+    await runConfig(subArgs, uxOpts);
     return;
   }
 

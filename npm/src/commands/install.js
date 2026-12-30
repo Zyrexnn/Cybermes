@@ -145,6 +145,7 @@ async function runInstaller(options = {}) {
   let injectedCount = 0;
   let readyCount = 0;
   let skippedCount = 0;
+  let notDetectedCount = 0;
   let errorCount = 0;
   const results = [];
 
@@ -158,8 +159,8 @@ async function runInstaller(options = {}) {
       if (options.force) {
         targetPath = client.paths[0];
       } else {
-        skippedCount++;
         if (targetClients) {
+          skippedCount++;
           results.push({
             id: client.id,
             name: client.name,
@@ -168,6 +169,8 @@ async function runInstaller(options = {}) {
             backup: null,
             details: 'Client config not detected (pass --force to create)',
           });
+        } else {
+          notDetectedCount++;
         }
         continue;
       }
@@ -221,6 +224,7 @@ async function runInstaller(options = {}) {
         injected: injectedCount,
         ready: readyCount,
         skipped: skippedCount,
+        notDetected: notDetectedCount,
         errors: errorCount,
       },
       nextSteps,
@@ -240,6 +244,8 @@ async function runInstaller(options = {}) {
     2. In your AI chat window, ask:
        ${ANSI.cyan}"Search Cybermes knowledge base for JWT vulnerabilities"${ANSI.reset}
     3. Run ${ANSI.cyan}cybermes-mcp doctor${ANSI.reset} anytime to verify system & handshake health.\n`);
+  } else if (errorCount > 0) {
+    console.log(`\n  ${ANSI.red}[FAILED]${ANSI.reset} Installation failed for ${ANSI.bold}${errorCount}${ANSI.reset} client(s). Fix the config error(s) above and re-run ${ANSI.cyan}cybermes-mcp install${ANSI.reset}.\n`);
   } else {
     console.log(`  ${ANSI.yellow}[INFO]${ANSI.reset} No installed AI client configurations detected on your system. Use ${ANSI.cyan}--force${ANSI.reset} to create configuration files anyway.\n`);
   }

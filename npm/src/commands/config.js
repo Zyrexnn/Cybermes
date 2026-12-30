@@ -56,6 +56,15 @@ async function runConfig(args = [], options = {}) {
       }
       return;
     }
+    const cfg = loadConfig();
+    if (cfg && cfg.error) {
+      if (isJson) {
+        console.log(JSON.stringify({ error: cfg.error, path: cfg.rawPath || configPath }, null, 2));
+      } else {
+        console.log(`  ${badge('ERROR', 'error')} ${cfg.error}\n`);
+      }
+      return;
+    }
     const val = getConfigValue(key);
     if (isJson) {
       console.log(JSON.stringify({ key, value: val }, null, 2));

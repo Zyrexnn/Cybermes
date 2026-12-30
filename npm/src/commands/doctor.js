@@ -87,6 +87,18 @@ function testJsonRpcHandshake(binaryPath) {
   });
 }
 
+function formatDoctorVerdict({ healthy, nodeSupported, corruptedCount, binaryExists, handshakeOk }) {
+  if (healthy) {
+    return `  ${ANSI.green}[STATUS HEALTHY]${ANSI.reset} Cybermes MCP diagnostic completed with 0 fatal errors.\n`;
+  }
+  const issues = [];
+  if (!nodeSupported) issues.push('unsupported Node.js runtime (< 18.0.0)');
+  if (corruptedCount > 0) issues.push(`${corruptedCount} corrupted client config file(s)`);
+  if (binaryExists && !handshakeOk) issues.push('JSON-RPC MCP handshake failed');
+  const detail = issues.length > 0 ? issues.join('; ') : 'diagnostic checks reported issues';
+  return `  ${ANSI.red}[ATTENTION]${ANSI.reset} Diagnostic issues detected: ${detail}. Review fixes above.\n`;
+}
+
 async function runDoctor(options = {}) {
   const isJson = Boolean(options.json);
 
@@ -215,14 +227,17 @@ async function runDoctor(options = {}) {
   }
 
   printDivider(74);
-  if (corruptedCount > 0 || !nodeSupported) {
-    console.log(`  ${ANSI.red}[ATTENTION]${ANSI.reset} Found ${corruptedCount} corrupted client config file(s)${!nodeSupported ? ' and unsupported Node.js runtime' : ''}. Review fixes above.\n`);
-  } else {
-    console.log(`  ${ANSI.green}[STATUS HEALTHY]${ANSI.reset} Cybermes MCP diagnostic completed with 0 fatal errors.\n`);
-  }
+  console.log(formatDoctorVerdict({
+    healthy,
+    nodeSupported,
+    corruptedCount,
+    binaryExists,
+    handshakeOk: handshake.ok,
+  }));
 }
 
 module.exports = {
   runDoctor,
-  testJsonRpcHandshake
+  testJsonRpcHandshake,
+  formatDoctorVerdict,
 };

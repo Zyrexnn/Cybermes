@@ -29,8 +29,13 @@ async function runUninstaller(options = {}) {
     .map(c => {
       const existingPath = c.paths.find(p => fs.existsSync(p));
       if (!existingPath) return null;
-      const status = checkClientStatus(c, existingPath);
-      if (!status.configured) return null;
+      let status;
+      try {
+        status = checkClientStatus(c, existingPath);
+      } catch (_) {
+        return null;
+      }
+      if (!status || !status.configured) return null;
       return {
         id: c.id,
         name: c.name,
@@ -42,18 +47,39 @@ async function runUninstaller(options = {}) {
     })
     .filter(Boolean);
 
-  if (!targetClients && !options.all && !isNonInteractive && !options.dryRun) {
-    if (configuredItems.length === 0) {
-      console.log(`  ${ANSI.green}[OK] System is already clean!${ANSI.reset} ${ANSI.gray}No AI clients currently have Cybermes MCP configured.${ANSI.reset}\n`);
+  if (!targetClients && !options.all) {
+    if (isNonInteractive) {
+      const errMsg = 'Refusing destructive uninstall in non-interactive mode without explicit targets. Pass --all or specify client flags (e.g. --gemini, --cursor).';
+      process.exitCode = 1;
+      if (isJson) {
+        console.log(JSON.stringify({
+          version: VERSION,
+          dryRun: Boolean(options.dryRun),
+          error: errMsg,
+          hint: 'cybermes-mcp uninstall --all --json',
+          results: [],
+          summary: { removed: 0, unchanged: 0, errors: 1 },
+        }, null, 2));
+      } else {
+        console.log(`  ${badge('ABORTED', 'error')} ${ANSI.red}${errMsg}${ANSI.reset}`);
+        console.log(`  ${ANSI.gray}Example: ${ANSI.cyan}cybermes-mcp uninstall --all${ANSI.gray} or ${ANSI.cyan}cybermes-mcp uninstall --gemini${ANSI.reset}\n`);
+      }
       return;
     }
 
-    const selectedIds = await promptCheckbox('Select AI Clients to remove Cybermes configuration from', configuredItems);
-    if (!selectedIds || selectedIds.length === 0) {
-      console.log(`  ${ANSI.yellow}[INFO]${ANSI.reset} No clients selected. Exiting uninstaller without changes.\n`);
-      return;
+    if (!options.dryRun) {
+      if (configuredItems.length === 0) {
+        console.log(`  ${ANSI.green}[OK] System is already clean!${ANSI.reset} ${ANSI.gray}No AI clients currently have Cybermes MCP configured.${ANSI.reset}\n`);
+        return;
+      }
+
+      const selectedIds = await promptCheckbox('Select AI Clients to remove Cybermes configuration from', configuredItems);
+      if (!selectedIds || selectedIds.length === 0) {
+        console.log(`  ${ANSI.yellow}[INFO]${ANSI.reset} No clients selected. Exiting uninstaller without changes.\n`);
+        return;
+      }
+      targetClients = selectedIds;
     }
-    targetClients = selectedIds;
   }
 
   let removedCount = 0;

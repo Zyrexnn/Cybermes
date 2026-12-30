@@ -104,7 +104,8 @@ function printBanner(subtitle = '', opts = {}) {
 }
 
 function printHeader(title, subtitle = '', opts = {}) {
-  if (opts && (opts.json || opts.noBanner)) return;
+  const envNoBanner = process.env && (process.env.CYBERMES_NO_BANNER === '1' || process.env.CYBERMES_NO_BANNER === 'true');
+  if (envNoBanner || (opts && (opts.json || opts.noBanner))) return;
   const width = 74;
   const color = supportsColor();
   const border = (s) => paint('crimson', s, color);
