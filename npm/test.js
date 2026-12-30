@@ -757,5 +757,79 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
   }
   console.log('  -> PASS: Full CLI E2E lifecycle verified in isolated HOME.');
 
-  console.log('\n[SUCCESS] All 21 cybermes-mcp test suites passed cleanly with 0 errors!\n');
+  // Test 22: Pure 7-bit ASCII 3-KINGDOMS Banner Engine & Color Gating
+  console.log('[TEST 22/22] Testing 3-KINGDOMS Banner Engine & Color Gating...');
+  const banner = require('./src/utils/banner');
+  const ui = require('./src/utils/ui');
+
+  // 1. Exact 34x20 pure 7-bit ASCII shield
+  assert.strictEqual(banner.SHIELD_ASCII.length, 20, 'Shield must have 20 lines');
+  for (const line of banner.SHIELD_ASCII) {
+    assert(/^[\x20-\x7E]*$/.test(line), 'Shield must be pure 7-bit printable ASCII');
+  }
+  assert(banner.SHIELD_ASCII[1].includes('_yyg@@  @@gy_'), 'Shield must match v3_chafa_ascii.txt verbatim');
+
+  // 2. Color gating (NO_COLOR, FORCE_COLOR, TERM=dumb, non-TTY)
+  assert.strictEqual(ui.supportsColor({ isTTY: true }, { NO_COLOR: '1' }), false);
+  assert.strictEqual(ui.supportsColor({ isTTY: true }, { TERM: 'dumb' }), false);
+  assert.strictEqual(ui.supportsColor({ isTTY: false }, {}), false);
+  assert.strictEqual(ui.supportsColor({ isTTY: false }, { FORCE_COLOR: '1' }), true);
+  assert.strictEqual(ui.supportsColor({ isTTY: true }, {}), true);
+
+  // 3. Banner mode resolution
+  assert.strictEqual(banner.resolveBannerMode({ json: true, isTTY: true, columns: 120 }), 'none');
+  assert.strictEqual(banner.resolveBannerMode({ noBanner: true, isTTY: true, columns: 120 }), 'none');
+  assert.strictEqual(banner.resolveBannerMode({ compact: true, isTTY: true, columns: 120 }), 'compact');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 60 }), 'compact');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: false, columns: 120 }), 'compact');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 100, env: {} }), 'full');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 100, env: { CYBERMES_NO_BANNER: '1' } }), 'compact');
+
+  // 4. Full 3-KINGDOMS banner structure & width <= 78 visible chars
+  const full = banner.renderFullBanner({
+    version: '3.6.0',
+    subtitle: 'Universal AI Client Auto-Injector',
+    platform: 'linux',
+    arch: 'x64',
+    toolsCount: 43,
+    telemetry: { configured: 2, detected: 5, supported: 15, configuredNames: ['Antigravity / Gemini', 'Hermes Agent'], corrupted: 0 },
+    color: false,
+  });
+  assert(!/\x1b\[/.test(full), 'color: false must emit zero ANSI escapes');
+  assert(full.includes('Autonomous Offensive Security MCP Server'), 'Full banner must include core identity string');
+  assert(full.includes('--=< NATIVE GO CORE >=--'), 'Full banner must include NATIVE GO CORE section');
+  assert(full.includes('--=( CLIENT MATRIX )=--'), 'Full banner must include CLIENT MATRIX section');
+  assert(full.includes('Antigravity / Gemini [OK], Hermes Agent [OK]'), 'Full banner must render configured clients');
+  assert(full.includes('Clients: 2 configured / 5 detected / 15 supported'), 'Full banner must render live client counts');
+  assert(full.includes('Authorized offensive security engagements only.'), 'Full banner must include authorization notice');
+  for (const line of full.split('\n')) {
+    assert(ui.stripAnsi(line).length <= 78, `Full banner line too wide (${ui.stripAnsi(line).length}): ${line}`);
+  }
+
+  // 5. Compact banner structure
+  const compact = banner.renderCompactBanner({
+    version: '3.6.0',
+    subtitle: 'System Diagnostic',
+    platform: 'linux',
+    arch: 'x64',
+    toolsCount: 43,
+    telemetry: { configured: 0, detected: 1, supported: 15, configuredNames: [], corrupted: 0 },
+    color: false,
+  });
+  assert(compact.split('\n').length <= 6, 'Compact banner must be <= 6 lines');
+  assert(compact.includes('Autonomous Offensive Security MCP Server'), 'Compact banner must preserve identity string');
+  assert(compact.includes('System Diagnostic'), 'Compact banner must include subtitle');
+
+  // 6. Corrupted client config in collectClientTelemetry never throws
+  const badTel = banner.collectClientTelemetry({
+    clients: [{ id: 'broken', name: 'Broken IDE', paths: ['/fake/broken.json'] }],
+    existsFn: () => true,
+    checkStatusFn: () => ({ installed: true, configured: false, error: 'Unexpected token' }),
+  });
+  assert.strictEqual(badTel.corrupted, 1);
+  assert.strictEqual(badTel.detected, 1);
+  assert.strictEqual(badTel.configured, 0);
+  console.log('  -> PASS: 3-KINGDOMS banner engine and color gating verified.');
+
+  console.log('\n[SUCCESS] All 22 cybermes-mcp test suites passed cleanly with 0 errors!\n');
 })();
