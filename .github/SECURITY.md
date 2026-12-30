@@ -1,18 +1,26 @@
 # Security Policy
 
+Thank you for helping keep **Cybermes** and its community safe!
+
 ## Supported Versions
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 3.x     | :white_check_mark: |
-| < 3.0   | :x:                |
+| Version | Supported |
+| :--- | :---: |
+| `3.6.x` (latest) | ✅ |
+| `3.x` | ✅ (security fixes prioritized on latest minor) |
+| `< 3.0` | ❌ |
+
+## Scope
+
+This policy covers security vulnerabilities in **Cybermes itself** — including the native Go MCP server (`cybermes-mcp`), CLI harness, installers (`npm/`, `scripts/setup_mcp.py`, `setup.sh`, `setup_windows.ps1`), and bundled tooling scripts. It does **not** cover vulnerabilities found in third-party targets assessed with Cybermes.
 
 ## Reporting a Vulnerability
 
-We take the security of Cybermes seriously. If you discover a security vulnerability within Cybermes itself:
+If you discover a security issue in Cybermes:
 
-1. **Do NOT open a public GitHub issue.**
-2. Report the vulnerability privately via [GitHub Security Advisories](https://github.com/Zyrexnn/Cybermes/security/advisories/new). Private Vulnerability Reporting is enabled for this repository.
-3. Please include detailed steps to reproduce the vulnerability, impacted components, and a minimal proof-of-concept.
+1. **Please do NOT open a public GitHub Issue or Discussion.**
+2. Report it privately via **[GitHub Security Advisories](https://github.com/Zyrexnn/Cybermes/security/advisories/new)** (Private Vulnerability Reporting is enabled).
+3. If you are unable to use GitHub Advisories, you may email **[ikhsannovriansyah34@gmail.com](mailto:ikhsannovriansyah34@gmail.com)** directly.
+4. Include clear reproduction steps, affected component/version, impact, and a minimal proof-of-concept (with no real target data or live credentials).
 
-We will acknowledge receipt of your vulnerability report promptly and provide an estimated timeline for remediation.
+We appreciate responsible disclosure and will acknowledge your report promptly, coordinate a fix, and credit you in the release notes if you wish.

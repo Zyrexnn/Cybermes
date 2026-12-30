@@ -55,7 +55,10 @@ This Code of Conduct applies within all community spaces (including GitHub Issue
 
 ## Reporting & Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the project maintainers via GitHub Issues or private security contact at the repository: [https://github.com/Zyrexnn/Cybermes](https://github.com/Zyrexnn/Cybermes). All complaints will be reviewed and investigated promptly and fairly.
+If you experience or witness behavior that violates this Code of Conduct, please **do not post it publicly in GitHub Issues**. Instead, report it privately to the project maintainers at **[ikhsannovriansyah34@gmail.com](mailto:ikhsannovriansyah34@gmail.com)**.
+
+- All reports are kept **strictly confidential** and reviewed promptly, fairly, and with empathy.
+- For security vulnerabilities in Cybermes itself (rather than community conduct), please follow our [Security Policy](.github/SECURITY.md).
 
 ---
 
