@@ -972,7 +972,27 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
   assert(helpTextRes.stdout.includes('--json'), 'Help must document --json flag');
   assert(helpTextRes.stdout.includes('--compact'), 'Help must document --compact flag');
   assert(helpTextRes.stdout.includes('--no-banner'), 'Help must document --no-banner flag');
-  console.log('  -> PASS: Help overhaul, AI-agent quickstart, and help --json verified.');
+
+  // NO_COLOR=1 must strip ANSI escape codes across all major CLI commands (even with FORCE_COLOR unset/set)
+  const noColorEnv = { ...process.env, NO_COLOR: '1' };
+  for (const cmdArgs of [
+    ['help'],
+    ['status'],
+    ['tools'],
+    ['doctor'],
+    ['skills', 'jwt'],
+    ['install', '--gemini', '--global', '--force', '--dry-run'],
+    ['uninstall', '--all', '--dry-run'],
+  ]) {
+    const res = spawnSync(process.execPath, [SCRIPT_PATH, ...cmdArgs], { encoding: 'utf8', env: noColorEnv });
+    assert.strictEqual(res.status, 0, `Command ${cmdArgs.join(' ')} failed under NO_COLOR=1`);
+    assert(!/\x1b\[/.test(res.stdout), `Command ${cmdArgs.join(' ')} leaked ANSI escapes under NO_COLOR=1`);
+  }
+
+  // serve.js must stay 100% pure stdio JSON-RPC (no banner/ui stdout imports)
+  const serveSrc = fs.readFileSync(path.join(__dirname, 'src', 'commands', 'serve.js'), 'utf8');
+  assert(!serveSrc.includes('printBanner') && !serveSrc.includes('console.log'), 'serve.js must never emit banner or console.log to stdout');
+  console.log('  -> PASS: Help overhaul, AI-agent quickstart, NO_COLOR hygiene, and serve purity verified.');
 
   console.log('\n[SUCCESS] All 26 cybermes-mcp test suites passed cleanly with 0 errors!\n');
 })();
