@@ -5,15 +5,27 @@
  */
 
 const assert = require('assert');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 const api = require('./src/index');
+const binaryUtils = require('./src/utils/binary');
 
 console.log('[TEST] Starting cybermes-mcp Modular CLI Test Suite...');
 
 const SCRIPT_PATH = path.join(__dirname, 'bin', 'cybermes-mcp.js');
+
+function makeIsolatedEnv(homeDir) {
+  return {
+    ...process.env,
+    HOME: homeDir,
+    USERPROFILE: homeDir,
+    APPDATA: path.join(homeDir, 'AppData', 'Roaming'),
+    XDG_CONFIG_HOME: path.join(homeDir, '.config'),
+  };
+}
 
 // Test 1: CLI Syntax and Help Output (-help, --help, help, -h)
 console.log('[TEST 1/15] Testing CLI Help Variants (-help, --help, help, contextual help)...');
@@ -61,20 +73,27 @@ assert(statusRes.stdout.includes('Kilo Code'), 'Status matrix should discover Ki
 assert(statusRes.stdout.includes('Cursor IDE'), 'Status matrix should discover Cursor IDE');
 console.log('  -> PASS: Status matrix verified.');
 
-// Test 5: Config Command (list, set, get)
-console.log('[TEST 5/15] Testing Configuration Store (config)...');
-const cfgListRes = spawnSync(process.execPath, [SCRIPT_PATH, 'config', 'list'], { encoding: 'utf8' });
-assert.strictEqual(cfgListRes.status, 0);
-assert(cfgListRes.stdout.includes('rateLimit'), 'Config list should show rateLimit');
+// Test 5: Config Command (list, set, get) — isolated from real user HOME
+console.log('[TEST 5/18] Testing Configuration Store (config) in isolated HOME...');
+const cfgTmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cybermes-cfg-home-'));
+try {
+  const cfgEnv = makeIsolatedEnv(cfgTmpHome);
+  const cfgListRes = spawnSync(process.execPath, [SCRIPT_PATH, 'config', 'list'], { encoding: 'utf8', env: cfgEnv });
+  assert.strictEqual(cfgListRes.status, 0);
+  assert(cfgListRes.stdout.includes('rateLimit'), 'Config list should show rateLimit');
 
-const cfgSetRes = spawnSync(process.execPath, [SCRIPT_PATH, 'config', 'set', 'rateLimit', '15'], { encoding: 'utf8' });
-assert.strictEqual(cfgSetRes.status, 0);
-assert(cfgSetRes.stdout.includes('Configuration updated'), 'Config set should report success');
+  const cfgSetRes = spawnSync(process.execPath, [SCRIPT_PATH, 'config', 'set', 'rateLimit', '15'], { encoding: 'utf8', env: cfgEnv });
+  assert.strictEqual(cfgSetRes.status, 0);
+  assert(cfgSetRes.stdout.includes('Configuration updated'), 'Config set should report success');
 
-const cfgGetRes = spawnSync(process.execPath, [SCRIPT_PATH, 'config', 'get', 'rateLimit'], { encoding: 'utf8' });
-assert.strictEqual(cfgGetRes.status, 0);
-assert(cfgGetRes.stdout.includes('15'), 'Config get should return updated value');
-console.log('  -> PASS: Config store get/set/list verified.');
+  const cfgGetRes = spawnSync(process.execPath, [SCRIPT_PATH, 'config', 'get', 'rateLimit'], { encoding: 'utf8', env: cfgEnv });
+  assert.strictEqual(cfgGetRes.status, 0);
+  assert(cfgGetRes.stdout.includes('15'), 'Config get should return updated value');
+  assert(fs.existsSync(path.join(cfgTmpHome, '.cybermes', 'config.json')), 'Config should be written inside isolated HOME');
+  console.log('  -> PASS: Config store get/set/list verified in isolated HOME.');
+} finally {
+  try { fs.rmSync(cfgTmpHome, { recursive: true, force: true }); } catch (_) {}
+}
 
 // Test 6: Skills Search Command
 console.log('[TEST 6/15] Testing Skills Search (skills)...');
@@ -318,10 +337,425 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
   assert.strictEqual(updateHelpRes.status, 0);
   assert(updateHelpRes.stdout.includes('UPDATE COMMAND HELP'), 'Help output must include update command details');
 
-  const updateDryRes = spawnSync(process.execPath, [SCRIPT_PATH, 'update', '--dry-run'], { encoding: 'utf8' });
-  assert.strictEqual(updateDryRes.status, 0);
-  assert(updateDryRes.stdout.includes('Universal MCP Updater'), 'Update command must execute and show header');
-  console.log('  -> PASS: Update command interface and dry-run verified.');
+  const updTmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cybermes-upd-home-'));
+  try {
+    const updateDryRes = spawnSync(process.execPath, [SCRIPT_PATH, 'update', '--dry-run'], {
+      encoding: 'utf8',
+      env: makeIsolatedEnv(updTmpHome),
+    });
+    assert.strictEqual(updateDryRes.status, 0);
+    assert(updateDryRes.stdout.includes('Universal MCP Updater'), 'Update command must execute and show header');
+  } finally {
+    try { fs.rmSync(updTmpHome, { recursive: true, force: true }); } catch (_) {}
+  }
+  const updateSrc = fs.readFileSync(path.join(__dirname, 'src', 'commands', 'update.js'), 'utf8');
+  assert(updateSrc.includes("getOrDownloadBinary('release')"), 'update.js must refresh release cache explicitly');
+  console.log('  -> PASS: Update command interface, release cache mode, and dry-run verified.');
 
-  console.log('\n[SUCCESS] All 17 cybermes-mcp test suites passed cleanly with 0 errors!\n');
+  // Test 18: Binary Downloader Security (HTTPS host allowlist, SHA-256 verification, bin/ lookup)
+  console.log('[TEST 18/18] Testing Binary Downloader Security & SHA-256 Checksum Verification...');
+  assert.strictEqual(typeof binaryUtils.isAllowedDownloadUrl, 'function', 'isAllowedDownloadUrl must be exported');
+  assert.strictEqual(typeof binaryUtils.parseChecksums, 'function', 'parseChecksums must be exported');
+  assert.strictEqual(typeof binaryUtils.verifyFileSha256, 'function', 'verifyFileSha256 must be exported');
+  assert.strictEqual(typeof binaryUtils.downloadBinary, 'function', 'downloadBinary must be exported');
+
+  assert.strictEqual(
+    binaryUtils.isAllowedDownloadUrl('https://github.com/Zyrexnn/Cybermes/releases/download/v3.6.0/cybermes-mcp-v3.6.0-linux-amd64'),
+    true,
+    'github.com HTTPS URL must be allowed'
+  );
+  assert.strictEqual(
+    binaryUtils.isAllowedDownloadUrl('https://objects.githubusercontent.com/github-production-release-asset/123'),
+    true,
+    'objects.githubusercontent.com HTTPS URL must be allowed'
+  );
+  assert.strictEqual(
+    binaryUtils.isAllowedDownloadUrl('https://release-assets.githubusercontent.com/asset/123'),
+    true,
+    'release-assets.githubusercontent.com HTTPS URL must be allowed'
+  );
+  assert.strictEqual(
+    binaryUtils.isAllowedDownloadUrl('http://github.com/Zyrexnn/Cybermes/releases/download/v3.6.0/a'),
+    false,
+    'HTTP downgrade must be blocked'
+  );
+  assert.strictEqual(
+    binaryUtils.isAllowedDownloadUrl('https://evil.example/cybermes-mcp'),
+    false,
+    'Untrusted host must be blocked'
+  );
+  assert.strictEqual(
+    binaryUtils.isAllowedDownloadUrl('not-a-url'),
+    false,
+    'Malformed URL must be blocked'
+  );
+
+  const sampleHash = 'A'.repeat(64);
+  const parsedMap = binaryUtils.parseChecksums(
+    `${sampleHash}  cybermes-mcp-v3.6.0-linux-amd64\n${'b'.repeat(64)} *./dist/cybermes-mcp-v3.6.0-windows-amd64.exe\n`
+  );
+  assert.strictEqual(parsedMap.get('cybermes-mcp-v3.6.0-linux-amd64'), 'a'.repeat(64), 'Checksum hex must be normalized to lowercase');
+  assert.strictEqual(parsedMap.get('cybermes-mcp-v3.6.0-windows-amd64.exe'), 'b'.repeat(64), 'Basename extraction with * prefix must work');
+
+  const binSecDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cybermes-bin-sec-'));
+  try {
+    const sampleFile = path.join(binSecDir, 'sample.bin');
+    const payload = Buffer.from('cybermes-test-binary-payload');
+    fs.writeFileSync(sampleFile, payload);
+    const expectedSha = crypto.createHash('sha256').update(payload).digest('hex');
+
+    assert.strictEqual(await binaryUtils.verifyFileSha256(sampleFile, expectedSha), true, 'Valid SHA-256 must pass');
+    assert.strictEqual(await binaryUtils.verifyFileSha256(sampleFile, expectedSha.toUpperCase()), true, 'Uppercase SHA-256 must pass');
+    assert.strictEqual(await binaryUtils.verifyFileSha256(sampleFile, '0'.repeat(64)), false, 'Mismatched SHA-256 must fail');
+
+    // Test findLocalDevBinary detects bin/cybermes-mcp in isolated cwd
+    const fakeRepo = path.join(binSecDir, 'fake-repo');
+    const fakeBinDir = path.join(fakeRepo, 'bin');
+    fs.mkdirSync(fakeBinDir, { recursive: true });
+    const fakeBinName = process.platform === 'win32' ? 'cybermes-mcp.exe' : 'cybermes-mcp';
+    const fakeBinPath = path.join(fakeBinDir, fakeBinName);
+    fs.writeFileSync(fakeBinPath, 'stub');
+    const detectedFromBin = binaryUtils.findLocalDevBinary({ searchRoots: [fakeRepo] });
+    assert.strictEqual(detectedFromBin, fakeBinPath, 'findLocalDevBinary must detect bin/cybermes-mcp');
+
+    // Test downloadBinary with mock httpsGet (fail-closed checksum, redirect host check, success path)
+    const { EventEmitter } = require('events');
+    const makeMockGet = (routes) => (reqUrl, _opts, cb) => {
+      if (typeof _opts === 'function') cb = _opts;
+      const req = new EventEmitter();
+      req.setTimeout = () => req;
+      req.destroy = () => {};
+      process.nextTick(() => {
+        const route = routes[reqUrl];
+        if (!route) {
+          const res = new EventEmitter();
+          res.statusCode = 404;
+          res.statusMessage = 'Not Found';
+          res.headers = {};
+          res.resume = () => {};
+          cb(res);
+          return;
+        }
+        const res = new EventEmitter();
+        res.statusCode = route.statusCode || 200;
+        res.statusMessage = route.statusMessage || 'OK';
+        res.headers = route.headers || {};
+        res.resume = () => {};
+        res.pipe = (dest) => {
+          dest.end(route.body);
+          return dest;
+        };
+        cb(res);
+        if (route.body !== undefined && res.statusCode === 200) {
+          process.nextTick(() => {
+            res.emit('data', route.body);
+            res.emit('end');
+          });
+        }
+      });
+      return req;
+    };
+
+    const binUrl = 'https://github.com/Zyrexnn/Cybermes/releases/download/v3.6.0/cybermes-mcp-v3.6.0-linux-amd64';
+    const redirectUrl = 'https://objects.githubusercontent.com/asset/cybermes-mcp-v3.6.0-linux-amd64';
+    const checksumUrl = 'https://github.com/Zyrexnn/Cybermes/releases/download/v3.6.0/checksums.txt';
+
+    // 18a. Valid download with redirect + SHA-256 verification
+    const goodDest = path.join(binSecDir, 'good-bin');
+    await binaryUtils.downloadBinary(binUrl, goodDest, {
+      checksumUrl,
+      filename: 'cybermes-mcp-v3.6.0-linux-amd64',
+      httpsGet: makeMockGet({
+        [checksumUrl]: { statusCode: 200, body: Buffer.from(`${expectedSha}  cybermes-mcp-v3.6.0-linux-amd64\n`) },
+        [binUrl]: { statusCode: 302, headers: { location: redirectUrl } },
+        [redirectUrl]: { statusCode: 200, body: payload },
+      }),
+    });
+    assert(fs.existsSync(goodDest), 'Verified binary must be written atomically');
+    assert.deepStrictEqual(fs.readFileSync(goodDest), payload, 'Downloaded payload must match');
+
+    // 18b. Corrupted payload must fail closed and leave no target/temp files
+    const badDest = path.join(binSecDir, 'bad-bin');
+    let checksumFailed = false;
+    try {
+      await binaryUtils.downloadBinary(binUrl, badDest, {
+        checksumUrl,
+        filename: 'cybermes-mcp-v3.6.0-linux-amd64',
+        httpsGet: makeMockGet({
+          [checksumUrl]: { statusCode: 200, body: Buffer.from(`${expectedSha}  cybermes-mcp-v3.6.0-linux-amd64\n`) },
+          [binUrl]: { statusCode: 200, body: Buffer.from('tampered-binary-bytes') },
+        }),
+      });
+    } catch (err) {
+      checksumFailed = /checksum/i.test(err.message);
+    }
+    assert.strictEqual(checksumFailed, true, 'Tampered binary must reject with checksum error');
+    assert.strictEqual(fs.existsSync(badDest), false, 'Tampered binary must NOT be written to destPath');
+
+    // 18c. Redirect to untrusted host must be blocked
+    const evilDest = path.join(binSecDir, 'evil-bin');
+    let evilBlocked = false;
+    try {
+      await binaryUtils.downloadBinary(binUrl, evilDest, {
+        checksumUrl,
+        filename: 'cybermes-mcp-v3.6.0-linux-amd64',
+        httpsGet: makeMockGet({
+          [checksumUrl]: { statusCode: 200, body: Buffer.from(`${expectedSha}  cybermes-mcp-v3.6.0-linux-amd64\n`) },
+          [binUrl]: { statusCode: 302, headers: { location: 'https://evil.example/malicious' } },
+        }),
+      });
+    } catch (err) {
+      evilBlocked = /host|url|allowed/i.test(err.message);
+    }
+    assert.strictEqual(evilBlocked, true, 'Untrusted redirect host must be blocked');
+    assert.strictEqual(fs.existsSync(evilDest), false, 'Blocked download must NOT create destPath');
+  } finally {
+    try { fs.rmSync(binSecDir, { recursive: true, force: true }); } catch (_) {}
+  }
+  console.log('  -> PASS: Binary downloader security & SHA-256 verification verified.');
+
+  // Test 19: Client Hardening (Auto-Approve Allowlist, Windows NPX, New Clients)
+  console.log('[TEST 19/20] Testing Auto-Approve Hardening, Windows NPX & New MCP Clients...');
+  const clientsMod = require('./src/adapters/clients');
+  const forbiddenAutoApprove = [
+    'cybermes_fuzz_endpoints',
+    'cybermes_subdomain_discovery',
+    'cybermes_scan_secrets',
+  ];
+  for (const tool of forbiddenAutoApprove) {
+    assert(
+      !clientsMod.DEFAULT_AUTO_APPROVE.includes(tool),
+      `DEFAULT_AUTO_APPROVE must NOT include active/sensitive tool ${tool}`
+    );
+  }
+  for (const safeTool of ['cybermes_search_knowledge', 'cybermes_list_skills', 'cybermes_get_skill', 'cybermes_validate_scope', 'cybermes_filter_stream']) {
+    assert(
+      clientsMod.DEFAULT_AUTO_APPROVE.includes(safeTool),
+      `DEFAULT_AUTO_APPROVE must include read-only tool ${safeTool}`
+    );
+  }
+
+  assert.strictEqual(typeof clientsMod.buildNpxDefinition, 'function', 'buildNpxDefinition must be exported');
+  assert.deepStrictEqual(
+    clientsMod.buildNpxDefinition('win32'),
+    { command: 'cmd', args: ['/c', 'npx', '-y', 'cybermes-mcp@latest'] },
+    'Windows NPX definition must wrap with cmd /c'
+  );
+  assert.deepStrictEqual(
+    clientsMod.buildNpxDefinition('linux'),
+    { command: 'npx', args: ['-y', 'cybermes-mcp@latest'] },
+    'Linux NPX definition must invoke npx directly with @latest'
+  );
+
+  const winClients = clientsMod.getClientDefinitions(false, null, null, false, 'win32');
+  const vscodeClient = winClients.find(c => c.id === 'vscode');
+  const geminiCliClient = winClients.find(c => c.id === 'gemini-cli');
+  const kiloClient = winClients.find(c => c.id === 'kilo');
+  assert(vscodeClient, 'vscode client must be registered');
+  assert.strictEqual(vscodeClient.type, 'json-vscode-servers');
+  assert.deepStrictEqual(vscodeClient.definition, {
+    type: 'stdio',
+    command: 'cmd',
+    args: ['/c', 'npx', '-y', 'cybermes-mcp@latest'],
+  });
+  assert(geminiCliClient, 'gemini-cli client must be registered');
+  assert(geminiCliClient.paths[0].endsWith(path.join('.gemini', 'settings.json')), 'gemini-cli must target ~/.gemini/settings.json');
+  assert(kiloClient && kiloClient.paths.length >= 2, 'kilo client must include VS Code extension fallback path');
+  assert(kiloClient.paths.some(p => p.includes('kilocode.kilo-code')), 'kilo paths must include kilocode.kilo-code');
+  assert.strictEqual(clientsMod.resolveClientTarget('--copilot'), 'vscode');
+  assert.strictEqual(clientsMod.resolveClientTarget('--vscode'), 'vscode');
+  assert.strictEqual(clientsMod.resolveClientTarget('--gemini-cli'), 'gemini-cli');
+  console.log('  -> PASS: Auto-approve allowlist, Windows NPX & new MCP clients verified.');
+
+  // Test 20: Injector Hardening (Atomic Mode Preservation, OpenCode mcp, VS Code, YAML/TOML Edge Cases)
+  console.log('[TEST 20/20] Testing Injector Atomic Writes, OpenCode mcp, VS Code & YAML/TOML Edge Cases...');
+  const injDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cybermes-inj-hardening-'));
+  try {
+    // 20a. OpenCode mcp.cybermes status & removal
+    const opencodePath = path.join(injDir, 'opencode.json');
+    fs.writeFileSync(
+      opencodePath,
+      JSON.stringify({
+        mcp: {
+          cybermes: { type: 'local', command: ['npx', '-y', 'cybermes-mcp'], enabled: true },
+          other: { type: 'local', command: ['other-mcp'], enabled: true },
+        },
+      }, null, 2),
+      'utf8'
+    );
+    const opencodeClient = { id: 'opencode', name: 'OpenCode Interpreter', type: 'json-mcp_servers', definition: { command: 'cybermes-mcp', args: [] } };
+    const ocStatus = api.checkClientStatus(opencodeClient, opencodePath);
+    assert.strictEqual(ocStatus.configured, true, 'OpenCode mcp.cybermes must report configured: true');
+    const ocRemove = api.removeClientConfig(opencodeClient, opencodePath, false);
+    assert.strictEqual(ocRemove.status, 'removed', 'OpenCode remove must remove mcp.cybermes');
+    const ocAfter = JSON.parse(fs.readFileSync(opencodePath, 'utf8'));
+    assert(!ocAfter.mcp.cybermes, 'mcp.cybermes must be deleted');
+    assert(ocAfter.mcp.other, 'Sibling OpenCode MCP servers must be preserved');
+
+    // 20b. VS Code servers.cybermes inject/status/remove + 0600 mode preservation
+    const vscodePath = path.join(injDir, 'mcp.json');
+    fs.writeFileSync(vscodePath, JSON.stringify({ servers: { existing: { type: 'stdio', command: 'foo' } } }, null, 2), 'utf8');
+    if (process.platform !== 'win32') {
+      fs.chmodSync(vscodePath, 0o600);
+    }
+    const vsClient = {
+      id: 'vscode',
+      name: 'VS Code (GitHub Copilot MCP)',
+      type: 'json-vscode-servers',
+      definition: { type: 'stdio', command: 'cybermes-mcp', args: [] },
+    };
+    assert.strictEqual(api.checkClientStatus(vsClient, vscodePath).configured, false);
+    assert.strictEqual(api.injectClientConfig(vsClient, vscodePath, false).status, 'injected');
+    assert.strictEqual(api.checkClientStatus(vsClient, vscodePath).configured, true);
+    if (process.platform !== 'win32') {
+      assert.strictEqual(fs.statSync(vscodePath).mode & 0o777, 0o600, 'Atomic write must preserve 0600 permissions');
+    }
+    assert.strictEqual(api.removeClientConfig(vsClient, vscodePath, false).status, 'removed');
+    const vsAfter = JSON.parse(fs.readFileSync(vscodePath, 'utf8'));
+    assert(!vsAfter.servers.cybermes && vsAfter.servers.existing, 'VS Code remove must preserve sibling servers');
+
+    // 20c. YAML Hermes edge cases: comment false-positive, mode switch, reordered keys + extra subkeys remove
+    const yamlPath = path.join(injDir, 'hermes.yaml');
+    fs.writeFileSync(
+      yamlPath,
+      '# cybermes comment should not count\nworkspace: /home/user/cybermes\nmcp_servers:\n  fetch:\n    command: mcp-server-fetch\n',
+      'utf8'
+    );
+    const hermesNpx = { id: 'hermes', name: 'Hermes Agent', type: 'yaml-hermes', definition: { command: 'npx', args: ['-y', 'cybermes-mcp@latest'] } };
+    const hermesGlobal = { id: 'hermes', name: 'Hermes Agent', type: 'yaml-hermes', definition: { command: 'cybermes-mcp', args: [] } };
+    assert.strictEqual(api.checkClientStatus(hermesNpx, yamlPath).configured, false, 'Comment/path containing cybermes must NOT be configured');
+    assert.strictEqual(api.injectClientConfig(hermesNpx, yamlPath, false).status, 'injected');
+    assert.strictEqual(api.checkClientStatus(hermesNpx, yamlPath).configured, true);
+    // Switch mode from npx -> global
+    assert.strictEqual(api.injectClientConfig(hermesGlobal, yamlPath, false).status, 'injected', 'Mode switch must update YAML block');
+    const yamlSwitched = fs.readFileSync(yamlPath, 'utf8');
+    assert.strictEqual((yamlSwitched.match(/^  cybermes:/gm) || []).length, 1, 'Mode switch must not duplicate cybermes key');
+    assert(yamlSwitched.includes('command: "cybermes-mcp"'), 'Switched YAML must contain global command');
+    assert(yamlSwitched.includes('fetch:'), 'Sibling fetch server must be preserved');
+    // Reordered keys + env block remove
+    fs.writeFileSync(
+      yamlPath,
+      'mcp_servers:\n  cybermes:\n    args: []\n    command: "cybermes-mcp"\n    env:\n      FOO: bar\n  fetch:\n    command: mcp-server-fetch\n',
+      'utf8'
+    );
+    assert.strictEqual(api.removeClientConfig(hermesGlobal, yamlPath, false).status, 'removed');
+    const yamlCleaned = fs.readFileSync(yamlPath, 'utf8');
+    assert(!yamlCleaned.includes('cybermes:') && !yamlCleaned.includes('FOO: bar'), 'YAML remove must strip entire cybermes block regardless of key order');
+    assert(yamlCleaned.includes('fetch:'), 'Sibling fetch server must survive YAML remove');
+
+    // 20d. TOML Codex edge cases: comment false-positive, mode switch, nested sub-table remove
+    const tomlPath = path.join(injDir, 'codex.toml');
+    fs.writeFileSync(tomlPath, '# [mcp_servers.cybermes]\n[general]\ntheme = "dark"\n', 'utf8');
+    const codexNpx = { id: 'codex', name: 'Codex CLI', type: 'toml-codex', definition: { command: 'npx', args: ['-y', 'cybermes-mcp@latest'] } };
+    const codexGlobal = { id: 'codex', name: 'Codex CLI', type: 'toml-codex', definition: { command: 'cybermes-mcp', args: [] } };
+    assert.strictEqual(api.checkClientStatus(codexNpx, tomlPath).configured, false, 'Commented TOML section must NOT be configured');
+    assert.strictEqual(api.injectClientConfig(codexNpx, tomlPath, false).status, 'injected');
+    assert.strictEqual(api.injectClientConfig(codexGlobal, tomlPath, false).status, 'injected', 'TOML mode switch must update existing section');
+    const tomlSwitched = fs.readFileSync(tomlPath, 'utf8');
+    assert.strictEqual((tomlSwitched.match(/^\[mcp_servers\.cybermes\]/gm) || []).length, 1, 'TOML mode switch must not duplicate section');
+    assert(tomlSwitched.includes('command = "cybermes-mcp"'));
+    // Add nested sub-table and sibling section, then remove
+    fs.writeFileSync(
+      tomlPath,
+      '[general]\ntheme = "dark"\n\n[mcp_servers.cybermes]\ncommand = "cybermes-mcp"\nargs = []\n\n[mcp_servers.cybermes.env]\nAPI_KEY = "test"\n\n[other]\nflag = true\n',
+      'utf8'
+    );
+    assert.strictEqual(api.removeClientConfig(codexGlobal, tomlPath, false).status, 'removed');
+    const tomlCleaned = fs.readFileSync(tomlPath, 'utf8');
+    assert(!tomlCleaned.includes('[mcp_servers.cybermes]'), 'Main TOML section must be removed');
+    assert(!tomlCleaned.includes('[mcp_servers.cybermes.env]'), 'Nested TOML sub-table must be removed');
+    assert(tomlCleaned.includes('[general]') && tomlCleaned.includes('[other]'), 'Unrelated TOML sections must be preserved');
+  } finally {
+    try { fs.rmSync(injDir, { recursive: true, force: true }); } catch (_) {}
+  }
+  console.log('  -> PASS: Injector atomic writes, OpenCode mcp, VS Code & YAML/TOML edge cases verified.');
+
+  // Test 21: End-to-End CLI Lifecycle (status -> install -> mode-switch -> uninstall) in Isolated HOME
+  console.log('[TEST 21/21] Testing Full CLI E2E Lifecycle in Isolated HOME...');
+  const e2eHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cybermes-cli-e2e-'));
+  try {
+    const e2eEnv = makeIsolatedEnv(e2eHome);
+    const vscodeUserDir = process.platform === 'win32'
+      ? path.join(e2eEnv.APPDATA, 'Code', 'User')
+      : process.platform === 'darwin'
+      ? path.join(e2eHome, 'Library', 'Application Support', 'Code', 'User')
+      : path.join(e2eHome, '.config', 'Code', 'User');
+
+    // Seed pre-existing client configs
+    const ocFile = path.join(e2eHome, '.config', 'opencode', 'opencode.json');
+    const vsFile = path.join(vscodeUserDir, 'mcp.json');
+    const gemCliFile = path.join(e2eHome, '.gemini', 'settings.json');
+    const kiloExtFile = path.join(vscodeUserDir, 'globalStorage', 'kilocode.kilo-code', 'settings', 'mcp_settings.json');
+    const hermesFile = path.join(e2eHome, '.hermes', 'config.yaml');
+    const codexFile = path.join(e2eHome, '.codex', 'config.toml');
+
+    for (const f of [ocFile, vsFile, gemCliFile, kiloExtFile, hermesFile, codexFile]) {
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+    }
+    fs.writeFileSync(ocFile, JSON.stringify({ mcp: { cybermes: { type: 'local', command: ['npx', '-y', 'cybermes-mcp'], enabled: true }, keep: { type: 'local', command: ['foo'] } } }, null, 2));
+    fs.writeFileSync(vsFile, JSON.stringify({ servers: { existing: { type: 'stdio', command: 'bar' } } }, null, 2));
+    fs.writeFileSync(gemCliFile, JSON.stringify({ theme: 'dark' }, null, 2));
+    fs.writeFileSync(kiloExtFile, JSON.stringify({ mcpServers: {} }, null, 2));
+    fs.writeFileSync(hermesFile, 'model:\n  default: demo\nmcp_servers:\n  fetch:\n    command: mcp-server-fetch\n');
+    fs.writeFileSync(codexFile, '# [mcp_servers.cybermes]\n[general]\ntheme = "dark"\n');
+
+    // 1. Status before install: OpenCode configured, others not wired
+    const stBefore = spawnSync(process.execPath, [SCRIPT_PATH, 'status'], { cwd: e2eHome, env: e2eEnv, encoding: 'utf8' });
+    assert.strictEqual(stBefore.status, 0, stBefore.stderr);
+    assert(stBefore.stdout.includes('OpenCode Interpreter') && stBefore.stdout.includes('CONFIGURED'), 'OpenCode must show CONFIGURED');
+    assert(stBefore.stdout.includes('VS Code (GitHub Copilot MCP)'), 'Status must list VS Code');
+    assert(stBefore.stdout.includes('Gemini CLI'), 'Status must list Gemini CLI');
+
+    // 2. Install into VS Code, Gemini CLI, Kilo (VS Code path), Hermes, Codex in global mode
+    const instRes = spawnSync(
+      process.execPath,
+      [SCRIPT_PATH, 'install', '--vscode', '--gemini-cli', '--kilo', '--hermes', '--codex', '--global'],
+      { cwd: e2eHome, env: e2eEnv, encoding: 'utf8' }
+    );
+    assert.strictEqual(instRes.status, 0, instRes.stderr);
+
+    assert(JSON.parse(fs.readFileSync(vsFile, 'utf8')).servers.cybermes.command === 'cybermes-mcp');
+    assert(JSON.parse(fs.readFileSync(gemCliFile, 'utf8')).mcpServers.cybermes.command === 'cybermes-mcp');
+    assert(JSON.parse(fs.readFileSync(kiloExtFile, 'utf8')).mcpServers.cybermes.command === 'cybermes-mcp');
+    assert(fs.readFileSync(hermesFile, 'utf8').includes('command: "cybermes-mcp"'));
+    assert(fs.readFileSync(codexFile, 'utf8').includes('command = "cybermes-mcp"'));
+
+    // 3. Mode switch Hermes & Codex to --npx (must replace cleanly without duplicates)
+    const switchRes = spawnSync(
+      process.execPath,
+      [SCRIPT_PATH, 'install', '--hermes', '--codex', '--npx'],
+      { cwd: e2eHome, env: e2eEnv, encoding: 'utf8' }
+    );
+    assert.strictEqual(switchRes.status, 0, switchRes.stderr);
+    const hermesSwitched = fs.readFileSync(hermesFile, 'utf8');
+    const codexSwitched = fs.readFileSync(codexFile, 'utf8');
+    assert.strictEqual((hermesSwitched.match(/^  cybermes:/gm) || []).length, 1, 'Hermes switch must not duplicate key');
+    assert(hermesSwitched.includes('cybermes-mcp@latest'), 'Hermes switch must update to @latest');
+    assert.strictEqual((codexSwitched.match(/^\[mcp_servers\.cybermes\]/gm) || []).length, 1, 'Codex switch must not duplicate section');
+    assert(codexSwitched.includes('cybermes-mcp@latest'), 'Codex switch must update to @latest');
+
+    // 4. Uninstall --all cleans every wired client while preserving sibling config
+    const uninstRes = spawnSync(
+      process.execPath,
+      [SCRIPT_PATH, 'uninstall', '--all'],
+      { cwd: e2eHome, env: e2eEnv, encoding: 'utf8' }
+    );
+    assert.strictEqual(uninstRes.status, 0, uninstRes.stderr);
+
+    assert(!JSON.parse(fs.readFileSync(ocFile, 'utf8')).mcp.cybermes, 'OpenCode mcp.cybermes must be uninstalled');
+    assert(JSON.parse(fs.readFileSync(ocFile, 'utf8')).mcp.keep, 'OpenCode sibling must be preserved');
+    assert(!JSON.parse(fs.readFileSync(vsFile, 'utf8')).servers.cybermes, 'VS Code servers.cybermes must be uninstalled');
+    assert(JSON.parse(fs.readFileSync(vsFile, 'utf8')).servers.existing, 'VS Code sibling must be preserved');
+    assert(!JSON.parse(fs.readFileSync(gemCliFile, 'utf8')).mcpServers.cybermes, 'Gemini CLI must be uninstalled');
+    assert(!JSON.parse(fs.readFileSync(kiloExtFile, 'utf8')).mcpServers.cybermes, 'Kilo VS Code extension path must be uninstalled');
+    assert(!fs.readFileSync(hermesFile, 'utf8').includes('cybermes:'), 'Hermes must be uninstalled');
+    assert(fs.readFileSync(hermesFile, 'utf8').includes('fetch:'), 'Hermes sibling must be preserved');
+    assert(!/^\[mcp_servers\.cybermes\]/m.test(fs.readFileSync(codexFile, 'utf8')), 'Codex must be uninstalled');
+    assert(fs.readFileSync(codexFile, 'utf8').includes('[general]'), 'Codex sibling must be preserved');
+  } finally {
+    try { fs.rmSync(e2eHome, { recursive: true, force: true }); } catch (_) {}
+  }
+  console.log('  -> PASS: Full CLI E2E lifecycle verified in isolated HOME.');
+
+  console.log('\n[SUCCESS] All 21 cybermes-mcp test suites passed cleanly with 0 errors!\n');
 })();
