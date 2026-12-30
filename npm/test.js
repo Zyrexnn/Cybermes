@@ -777,12 +777,12 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
   assert.strictEqual(ui.supportsColor({ isTTY: true }, {}), true);
 
   // 3. Banner mode resolution across all terminal sizes
-  assert.strictEqual(banner.resolveBannerMode({ json: true, isTTY: true, columns: 120 }), 'none');
-  assert.strictEqual(banner.resolveBannerMode({ noBanner: true, isTTY: true, columns: 120 }), 'none');
-  assert.strictEqual(banner.resolveBannerMode({ compact: true, isTTY: true, columns: 120 }), 'compact');
-  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 30 }), 'compact');
-  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 60 }), 'medium');
-  assert.strictEqual(banner.resolveBannerMode({ isTTY: false, columns: 120 }), 'compact');
+  assert.strictEqual(banner.resolveBannerMode({ json: true, isTTY: true, columns: 120, env: {} }), 'none');
+  assert.strictEqual(banner.resolveBannerMode({ noBanner: true, isTTY: true, columns: 120, env: {} }), 'none');
+  assert.strictEqual(banner.resolveBannerMode({ compact: true, isTTY: true, columns: 120, env: {} }), 'compact');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 30, env: {} }), 'compact');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 60, env: {} }), 'medium');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: false, columns: 120, env: {} }), 'compact');
   assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 100, env: {} }), 'full');
   assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 100, env: { CI: '1' } }), 'compact');
   assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 100, env: { CYBERMES_NO_BANNER: '1' } }), 'none');
@@ -1069,6 +1069,7 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
     const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cybermes-empty-home-'));
     try {
       const emptyAllRes = spawnSync(process.execPath, [SCRIPT_PATH, 'install', '--all', '--npx', '--dry-run', '--json'], {
+        cwd: emptyHome,
         encoding: 'utf8',
         env: makeIsolatedEnv(emptyHome),
       });
