@@ -25,24 +25,9 @@
   <b>Recommended for AI agents:</b> connect via the native Go <b>MCP Server (<code>cybermes-mcp</code>)</b> with all native MCP security tools (live count printed by <code>npx -y cybermes-mcp doctor</code>), HMAC-signed provenance, DNS-pinned scope enforcement, 200+ playbooks, and offline knowledge retrieval.
 </p>
 
-[Installation](#installation--setup) • [Architecture](#architecture--operational-pipeline) • [Why Cybermes?](#why-cybermes) • [Features](#core-features) • [Workspace Structure](#target-workspace--deliverables) • [Toolchain](#toolchain) • [Documentation](docs/) • [Sponsors & Donate](#-support-sponsorship--donations)
+[Installation](#installation--setup) • [Architecture](#architecture--operational-pipeline) • [Why Cybermes?](#why-cybermes) • [Features](#core-features) • [Workspace Structure](#target-workspace--deliverables) • [Toolchain](#toolchain) • [Documentation](docs/) • [Contact](#contact)
 
 </div>
-
----
-
-## 💖 Support, Sponsorship & Donations
-
-If you find Cybermes useful for your research, bug bounty hunting, or security assessments, consider supporting the continuous development of this project:
-
-- 🤝 **Sponsorship & Inquiries**: For sponsor packages, partnerships, or business inquiries, contact **[ikhsannovriansyah34@gmail.com](mailto:ikhsannovriansyah34@gmail.com)**.
-- 🪙 **Donate via USDT (TRC20)**:
-  - **Network**: `TRC20 (TRON)`
-  - **Address**: `TBZ6G2xierYzt4YqZQSMpF1ynXczjeSipH`
-
-```text
-TBZ6G2xierYzt4YqZQSMpF1ynXczjeSipH
-```
 
 ---
 
@@ -52,7 +37,7 @@ TBZ6G2xierYzt4YqZQSMpF1ynXczjeSipH
 
 ### 1. Cybermes MCP Server (Recommended for AI Agents)
 
-Cybermes includes a high-performance native Go MCP server (`cybermes-mcp`) that exposes **all native MCP security tools** (live count printed by `npx -y cybermes-mcp doctor`), resources, and prompts directly to AI coding environments (**Google Antigravity / Gemini**, **Kilo Code**, **Cursor**, **Claude Desktop**, **Windsurf**, **Cline**, **Roo Code**, **OpenCode**, **Claude Code CLI**, **Continue.dev**, **Zed**, **Hermes**, and **Codex**).
+Cybermes includes a high-performance native Go MCP server (`cybermes-mcp`) that exposes **all native MCP security tools** (live count printed by `npx -y cybermes-mcp doctor`), resources, and prompts directly to AI coding environments (**Google Antigravity / Gemini**, **Gemini CLI**, **VS Code / GitHub Copilot MCP**, **Kilo Code**, **Cursor**, **Claude Desktop**, **Windsurf**, **Cline**, **Roo Code**, **OpenCode**, **Claude Code CLI**, **Continue.dev**, **Zed**, **Hermes**, and **Codex**).
 
 > **Prerequisite:** Node.js v18+ (includes `npx`) for 1-click and global installation. Air-gapped users can build the native Go binary directly (see the [MCP Integration Guide](docs/MCP_SETUP.md)).
 
@@ -99,11 +84,13 @@ To manually register the MCP server in your client configuration (`mcpServers` s
   "mcpServers": {
     "cybermes": {
       "command": "npx",
-      "args": ["-y", "cybermes-mcp"]
+      "args": ["-y", "cybermes-mcp@latest"]
     }
   }
 }
 ```
+
+> On Windows, wrap `npx` with `"command": "cmd", "args": ["/c", "npx", "-y", "cybermes-mcp@latest"]` (handled automatically by `npx -y cybermes-mcp install`).
 
 > For client-specific paths, direct flags (`--kilo`, `--gemini`, `--global`, `--dry-run`), and native binary setup, see the **[MCP Integration Guide](docs/MCP_SETUP.md)**.
 
@@ -382,6 +369,12 @@ Cybermes includes and references tools, wordlists, and research from the followi
 </a>
 
 Want to contribute? Check out our [Contributing Guide](CONTRIBUTING.md) and [Contributors List](CONTRIBUTORS.md).
+
+---
+
+## Contact
+
+For inquiries, bug reports, or questions regarding Cybermes, contact **[ikhsannovriansyah34@gmail.com](mailto:ikhsannovriansyah34@gmail.com)**.
 
 ---
 
