@@ -47,7 +47,13 @@ fi
 # 5. Node.js / MCP servers (optional)
 if command -v npm >/dev/null 2>&1; then
     echo "📦 Setting up MCP servers..."
-    npm install --prefix "$CYBERMES_DIR" @modelcontextprotocol/server-puppeteer @modelcontextprotocol/server-filesystem --silent 2>/dev/null || true
+    if [ -f "$CYBERMES_DIR/package-lock.json" ]; then
+        npm ci --prefix "$CYBERMES_DIR" --omit=dev --silent || echo "⚠️  Warning: Optional MCP npm packages failed via npm ci."
+    else
+        npm install --prefix "$CYBERMES_DIR" --no-save \
+            @modelcontextprotocol/server-puppeteer@2025.5.12 \
+            @modelcontextprotocol/server-filesystem@2026.7.10 --silent || echo "⚠️  Warning: Optional MCP npm packages failed to install."
+    fi
 fi
 
 # 6. Synchronize skills
@@ -82,6 +88,14 @@ if [ ! -f "$CYBERMES_DIR/.hermes/auth.json" ]; then
     echo "{}" > "$CYBERMES_DIR/.hermes/auth.json"
 fi
 
+# Restrict sensitive directory and file permissions
+chmod 700 "$CYBERMES_DIR/.hermes" 2>/dev/null || true
+for secret_file in "$CYBERMES_DIR/.env" "$CYBERMES_DIR/.hermes/.env" "$CYBERMES_DIR/.hermes/auth.json" "$CYBERMES_DIR/.hermes/config.yaml"; do
+    if [ -f "$secret_file" ]; then
+        chmod 600 "$secret_file" 2>/dev/null || true
+    fi
+done
+
 # 8. Compile Go Core Tools (if Go is installed)
 if command -v go >/dev/null 2>&1; then
     echo "⚡ Compiling Cybermes Go tools..."
@@ -104,11 +118,13 @@ chmod +x "$CYBERMES_DIR/cybermes" \
          "$CYBERMES_DIR/env.sh" 2>/dev/null || true
 
 if [ -d "$CYBERMES_DIR/tools/bin" ]; then
-    chmod +x "$CYBERMES_DIR"/tools/bin/* 2>/dev/null || true
+    find "$CYBERMES_DIR/tools/bin" -maxdepth 1 -type f ! -name '.*' -exec chmod +x {} + 2>/dev/null || true
 fi
 
+chmod 750 "$CYBERMES_DIR/reports" "$CYBERMES_DIR/recon" "$CYBERMES_DIR/output" "$CYBERMES_DIR/logs" 2>/dev/null || true
 if command -v setfacl >/dev/null 2>&1; then
-    setfacl -R -d -m u::rwx,g::rwx,o::rwx "$CYBERMES_DIR/reports" "$CYBERMES_DIR/recon" "$CYBERMES_DIR/output" "$CYBERMES_DIR/logs" 2>/dev/null || true
+    setfacl -R -m u::rwx,g::rx,o::--- "$CYBERMES_DIR/reports" "$CYBERMES_DIR/recon" "$CYBERMES_DIR/output" "$CYBERMES_DIR/logs" 2>/dev/null || true
+    setfacl -R -d -m u::rwx,g::rx,o::--- "$CYBERMES_DIR/reports" "$CYBERMES_DIR/recon" "$CYBERMES_DIR/output" "$CYBERMES_DIR/logs" 2>/dev/null || true
 fi
 
 echo ""
