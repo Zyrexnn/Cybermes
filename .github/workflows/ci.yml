@@ -63,7 +63,16 @@ jobs:
 
       - name: Verify Python Script Compilation
         run: |
-          python3 -m py_compile tools/doctor.py tools/windows_compat_check.py tools/generate_pdf.py examples/mock_vulnerable_app.py scripts/mcp.py scripts/setup_mcp.py tools/validate_skills.py
+          python3 -m py_compile tools/doctor.py tools/windows_compat_check.py tools/generate_pdf.py examples/mock_vulnerable_app.py scripts/mcp.py scripts/setup_mcp.py tools/validate_skills.py tests/test_setup_mcp.py
+
+      - name: Run Python MCP Installer & Security Tests
+        run: |
+          python3 -m unittest tests/test_setup_mcp.py -v
+
+      - name: Validate Shell Installer Scripts
+        run: |
+          bash -n setup.sh tools/update_tools.sh
+          ! grep -q "o::rwx" setup.sh
 
       - name: Validate Skills Integrity
         run: |
@@ -81,10 +90,12 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Run MCP NPM Package Unit Tests
+      - name: Run MCP NPM Package Unit & E2E Tests
         run: |
           node -c npm/bin/cybermes-mcp.js
+          find npm/src -name '*.js' -print0 | xargs -0 -n1 node -c
           node npm/test.js
+          (cd npm && node test.js)
 
   docker-lint:
     name: Dockerfile Lint & Validate
