@@ -16,6 +16,10 @@ func (s *Server) registerStreamTools() {
 	filterTool := mcp.NewTool(
 		"cybermes_filter_stream",
 		mcp.WithDescription("Filter raw command dumps, large crawling logs, or HTTP responses using Cybermes Smart Pipe entropy and keyword scoring to extract top high-signal lines and preserve token budget."),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(false),
 		mcp.WithString(
 			"content",
 			mcp.Required(),

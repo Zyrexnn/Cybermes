@@ -12,19 +12,28 @@ const DEFAULT_AUTO_APPROVE = [
   'cybermes_search_knowledge',
   'cybermes_list_skills',
   'cybermes_get_skill',
-  'cybermes_scan_secrets',
   'cybermes_validate_scope',
-  'cybermes_subdomain_discovery',
-  'cybermes_fuzz_endpoints',
   'cybermes_filter_stream',
-  'cybermes_generate_pdf',
 ];
 
 function getAppdataDir() {
   return process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
 }
 
-function getTargetDefinition(useLocal, localBinPath, workspaceRoot, useGlobal) {
+function buildNpxDefinition(platform = os.platform()) {
+  if (platform === 'win32') {
+    return {
+      command: 'cmd',
+      args: ['/c', 'npx', '-y', 'cybermes-mcp@latest'],
+    };
+  }
+  return {
+    command: 'npx',
+    args: ['-y', 'cybermes-mcp@latest'],
+  };
+}
+
+function getTargetDefinition(useLocal, localBinPath, workspaceRoot, useGlobal, platform = os.platform()) {
   if (useLocal && localBinPath) {
     return {
       command: localBinPath,
@@ -37,19 +46,22 @@ function getTargetDefinition(useLocal, localBinPath, workspaceRoot, useGlobal) {
       args: [],
     };
   }
-  return {
-    command: 'npx',
-    args: ['-y', 'cybermes-mcp@latest'],
-  };
+  return buildNpxDefinition(platform);
 }
 
-function getClientDefinitions(useLocal, localBinPath, workspaceRoot, useGlobal) {
+function getClientDefinitions(useLocal, localBinPath, workspaceRoot, useGlobal, platform = os.platform()) {
   const home = os.homedir();
   const appdata = getAppdataDir();
-  const isWin = os.platform() === 'win32';
-  const isMac = os.platform() === 'darwin';
+  const isWin = platform === 'win32';
+  const isMac = platform === 'darwin';
 
-  const defaultDef = getTargetDefinition(useLocal, localBinPath, workspaceRoot, useGlobal);
+  const defaultDef = getTargetDefinition(useLocal, localBinPath, workspaceRoot, useGlobal, platform);
+
+  const vscodeUserDir = isWin
+    ? path.join(appdata, 'Code', 'User')
+    : isMac
+    ? path.join(home, 'Library', 'Application Support', 'Code', 'User')
+    : path.join(home, '.config', 'Code', 'User');
 
   return [
     {
@@ -60,6 +72,28 @@ function getClientDefinitions(useLocal, localBinPath, workspaceRoot, useGlobal) 
       ],
       type: 'json-mcpServers',
       definition: defaultDef,
+    },
+    {
+      id: 'gemini-cli',
+      name: 'Gemini CLI',
+      paths: [
+        path.join(home, '.gemini', 'settings.json'),
+      ],
+      type: 'json-mcpServers',
+      definition: defaultDef,
+    },
+    {
+      id: 'vscode',
+      name: 'VS Code (GitHub Copilot MCP)',
+      paths: [
+        path.join(vscodeUserDir, 'mcp.json'),
+      ],
+      type: 'json-vscode-servers',
+      definition: {
+        type: 'stdio',
+        command: defaultDef.command,
+        args: defaultDef.args,
+      },
     },
     {
       id: 'claude-desktop',
@@ -111,34 +145,26 @@ function getClientDefinitions(useLocal, localBinPath, workspaceRoot, useGlobal) 
       id: 'cline',
       name: 'Cline (VS Code Extension)',
       paths: [
-        isWin
-          ? path.join(appdata, 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'settings', 'cline_mcp_settings.json')
-          : isMac
-          ? path.join(home, 'Library', 'Application Support', 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'settings', 'cline_mcp_settings.json')
-          : path.join(home, '.config', 'Code', 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'settings', 'cline_mcp_settings.json'),
+        path.join(vscodeUserDir, 'globalStorage', 'saoudrizwan.claude-dev', 'settings', 'cline_mcp_settings.json'),
       ],
       type: 'json-cline',
       definition: {
         ...defaultDef,
         disabled: false,
-        autoApprove: DEFAULT_AUTO_APPROVE,
+        autoApprove: [...DEFAULT_AUTO_APPROVE],
       },
     },
     {
       id: 'roo-code',
       name: 'Roo Code (VS Code Extension)',
       paths: [
-        isWin
-          ? path.join(appdata, 'Code', 'User', 'globalStorage', 'rooveterinaryinc.roo-cline', 'settings', 'cline_mcp_settings.json')
-          : isMac
-          ? path.join(home, 'Library', 'Application Support', 'Code', 'User', 'globalStorage', 'rooveterinaryinc.roo-cline', 'settings', 'cline_mcp_settings.json')
-          : path.join(home, '.config', 'Code', 'User', 'globalStorage', 'rooveterinaryinc.roo-cline', 'settings', 'cline_mcp_settings.json'),
+        path.join(vscodeUserDir, 'globalStorage', 'rooveterinaryinc.roo-cline', 'settings', 'cline_mcp_settings.json'),
       ],
       type: 'json-cline',
       definition: {
         ...defaultDef,
         disabled: false,
-        autoApprove: DEFAULT_AUTO_APPROVE,
+        autoApprove: [...DEFAULT_AUTO_APPROVE],
       },
     },
     {
@@ -181,6 +207,7 @@ function getClientDefinitions(useLocal, localBinPath, workspaceRoot, useGlobal) 
       name: 'Kilo Code',
       paths: [
         path.join(home, '.kilo', 'mcp.json'),
+        path.join(vscodeUserDir, 'globalStorage', 'kilocode.kilo-code', 'settings', 'mcp_settings.json'),
       ],
       type: 'json-mcpServers',
       definition: defaultDef,
@@ -209,6 +236,8 @@ function getClientDefinitions(useLocal, localBinPath, workspaceRoot, useGlobal) 
 
 const CLIENT_ALIASES = {
   'gemini': ['gemini', 'antigravity', 'google'],
+  'gemini-cli': ['gemini-cli', 'geminicli'],
+  'vscode': ['vscode', 'vs-code', 'copilot', 'github-copilot'],
   'claude-desktop': ['claude-desktop', 'claude', 'desktop'],
   'cursor': ['cursor', 'cursor-ide', 'cursoride'],
   'opencode': ['opencode', 'open-code', 'interpreter'],
@@ -235,6 +264,7 @@ function resolveClientTarget(token) {
 
 module.exports = {
   DEFAULT_AUTO_APPROVE,
+  buildNpxDefinition,
   getClientDefinitions,
   resolveClientTarget,
   CLIENT_ALIASES

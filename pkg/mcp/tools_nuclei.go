@@ -9,12 +9,41 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
+	"cybermes/pkg/provenance"
 	"github.com/mark3labs/mcp-go/mcp"
 )
+
+var validNucleiTemplateIDRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
+
+func (s *Server) validateNucleiTemplateID(templateID string) (string, error) {
+	t := strings.TrimSpace(templateID)
+	if t == "" {
+		return "", nil
+	}
+	if strings.Contains(t, "..") || filepath.IsAbs(t) || strings.HasPrefix(t, "/") || strings.HasPrefix(t, `\`) {
+		return "", fmt.Errorf("invalid template_id %q: traversal and absolute paths are forbidden", templateID)
+	}
+	if validNucleiTemplateIDRegex.MatchString(t) {
+		return t, nil
+	}
+	// If it contains a slash, only allow relative template files strictly inside templates/
+	if strings.Contains(t, "/") && !strings.ContainsAny(t, ";|&`$()<>\"' ") {
+		for _, base := range []string{filepath.Join(s.cfg.ToolsDir, "templates"), filepath.Join(s.cfg.RootDir, "templates")} {
+			if base == "" {
+				continue
+			}
+			if _, absPath, err := resolveConfinedRelPath(base, t); err == nil {
+				return absPath, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("invalid template_id %q: must match ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ or reside under templates/", templateID)
+}
 
 type NucleiFinding struct {
 	TemplateID  string   `json:"template-id"`
@@ -36,6 +65,10 @@ func (s *Server) registerNucleiTools() {
 	nucleiTool := mcp.NewTool(
 		"cybermes_nuclei_scan",
 		mcp.WithDescription("Run targeted, non-destructive vulnerability template scans using Nuclei (CVE verification, misconfigurations, exposed panels, auth-bypasses). Includes on-demand dependency detection and rate limiting."),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(true),
+		mcp.WithIdempotentHintAnnotation(false),
+		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithString(
 			"target_url",
 			mcp.Required(),
@@ -59,9 +92,21 @@ func (s *Server) registerNucleiTools() {
 			"template_id",
 			mcp.Description("Specific single template ID or CVE ID to verify (e.g. 'cve-2023-46604', 'exposed-panels')."),
 		),
+		mcp.WithString(
+			"headers",
+			mcp.Description("Custom HTTP headers as JSON string or newline-separated 'Key: Value' pairs for authenticated scans."),
+		),
+		mcp.WithString(
+			"cookies",
+			mcp.Description("Session cookie string to pass to Nuclei requests (e.g. 'session=abc123')."),
+		),
+		mcp.WithString(
+			"auth_profile",
+			mcp.Description("Optional role or username from scope.yaml testing_accounts to inject Authorization token without exposing the token."),
+		),
 		mcp.WithNumber(
 			"rate_limit",
-			mcp.Description("Maximum requests per second (safe default: 10, max: 20)."),
+			mcp.Description("Maximum requests per second (safe default: 10, max: 25)."),
 			mcp.DefaultNumber(10),
 		),
 		mcp.WithNumber(
@@ -122,18 +167,55 @@ func (s *Server) handleNucleiScan(ctx context.Context, request mcp.CallToolReque
 	tags := strings.TrimSpace(request.GetString("tags", "cve,auth-bypass,misconfig"))
 	severity := strings.TrimSpace(request.GetString("severity", "critical,high,medium"))
 	templateID := strings.TrimSpace(request.GetString("template_id", ""))
-	rateLimit := request.GetInt("rate_limit", 10)
-	if rateLimit <= 0 || rateLimit > 20 {
-		rateLimit = 10
-	}
+	headersRaw := request.GetString("headers", "")
+	cookies := strings.TrimSpace(request.GetString("cookies", ""))
+	authProfile := strings.TrimSpace(request.GetString("auth_profile", ""))
+	requestedRate := request.GetInt("rate_limit", 0)
 	timeoutSec := request.GetInt("timeout_seconds", 45)
 	if timeoutSec <= 0 {
 		timeoutSec = 45
 	}
 	format := request.GetString("format", "markdown")
 
-	if res := s.enforceScope(targetURL, targetSlug); res != nil {
-		return res, nil
+	cfg, scopeErr := s.loadAndEnforceRequestScope(targetURL, targetSlug, "GET", "vulnerability_testing")
+	if scopeErr != nil {
+		return scopeErr, nil
+	}
+	defRate, maxRate := cfg.EffectiveRateLimits()
+	if maxRate == 0 {
+		return mcp.NewToolResultError("Scope Guard Violation: noise_profile is set to 'off'; active Nuclei scanning is disabled"), nil
+	}
+	rateLimit := normalizeRateLimit(requestedRate, defRate, maxRate)
+
+	if templateID != "" {
+		validatedTpl, tplErr := s.validateNucleiTemplateID(templateID)
+		if tplErr != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Template ID Denied: %v", tplErr)), nil
+		}
+		templateID = validatedTpl
+	}
+
+	headers := parseCustomHeaders(headersRaw)
+	var authHeaderVal, authTokenEnv string
+	if authProfile != "" {
+		hName, hVal, envKey, authErr := resolveAuthProfile(cfg, authProfile)
+		if authErr != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("Auth Profile Error: %v", authErr)), nil
+		}
+		authHeaderVal = hVal
+		authTokenEnv = envKey
+		if headers == nil {
+			headers = make(map[string]string)
+		}
+		headers[hName] = hVal
+	}
+
+	guard := s.newHTTPGuard(cfg, targetSlug, "vulnerability_testing", rateLimit, false)
+	if err := guard.ValidateURL(ctx, targetURL); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if _, err := guard.ConsumeBudget(); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
 	}
 
 	nucleiBin := findNucleiBinary(s.cfg.ToolsDir)
@@ -148,8 +230,15 @@ func (s *Server) handleNucleiScan(ctx context.Context, request mcp.CallToolReque
 		return mcp.NewToolResultText(msg), nil
 	}
 
+	proxyURL, stopProxy, proxyErr := guard.StartProxy(time.Duration(timeoutSec) * time.Second)
+	if proxyErr != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to start httpguard proxy for Nuclei: %v", proxyErr)), nil
+	}
+	defer stopProxy()
+
 	args := []string{
 		"-u", targetURL,
+		"-proxy", proxyURL,
 		"-rate-limit", fmt.Sprintf("%d", rateLimit),
 		"-silent",
 		"-jsonl",
@@ -167,6 +256,23 @@ func (s *Server) handleNucleiScan(ctx context.Context, request mcp.CallToolReque
 			args = append(args, "-severity", severity)
 		}
 	}
+	if cookies != "" {
+		hasCookie := false
+		for k := range headers {
+			if strings.EqualFold(k, "cookie") {
+				hasCookie = true
+				break
+			}
+		}
+		if !hasCookie {
+			args = append(args, "-H", fmt.Sprintf("Cookie: %s", cookies))
+		}
+	}
+	for k, v := range headers {
+		if strings.TrimSpace(k) != "" {
+			args = append(args, "-H", fmt.Sprintf("%s: %s", strings.TrimSpace(k), strings.TrimSpace(v)))
+		}
+	}
 
 	cmdCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
@@ -181,8 +287,9 @@ func (s *Server) handleNucleiScan(ctx context.Context, request mcp.CallToolReque
 		return mcp.NewToolResultError(fmt.Sprintf("Nuclei scan timed out after %d seconds.", timeoutSec)), nil
 	}
 
+	rawOutputStr := redactAuthSecret(stdout.String(), authHeaderVal, authTokenEnv)
 	var findings []NucleiFinding
-	scanner := bufio.NewScanner(&stdout)
+	scanner := bufio.NewScanner(strings.NewReader(rawOutputStr))
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -190,23 +297,36 @@ func (s *Server) handleNucleiScan(ctx context.Context, request mcp.CallToolReque
 		}
 		var f NucleiFinding
 		if err := json.Unmarshal(line, &f); err == nil && f.TemplateID != "" {
+			f.CurlCommand = redactAuthSecret(f.CurlCommand, authHeaderVal, authTokenEnv)
 			findings = append(findings, f)
 		}
 	}
 
 	reconDir := filepath.Join(s.cfg.RootDir, "recon", targetSlug)
+	dumpRel := filepath.ToSlash(filepath.Join("recon", targetSlug, "nuclei_output.txt"))
 	dumpFile := filepath.Join(reconDir, "nuclei_output.txt")
-	if err := os.MkdirAll(reconDir, 0755); err == nil {
-		_ = os.WriteFile(dumpFile, stdout.Bytes(), 0644)
+	if isSafeSubpath(filepath.Join(s.cfg.RootDir, "recon"), dumpFile) {
+		if err := os.MkdirAll(reconDir, 0755); err == nil {
+			if err := os.WriteFile(dumpFile, []byte(rawOutputStr), 0600); err == nil {
+				_ = os.Chmod(dumpFile, 0600)
+				_ = provenance.WriteManifest(s.cfg.RootDir, dumpRel, provenance.Manifest{
+					Tool:       "cybermes_nuclei_scan",
+					TargetSlug: targetSlug,
+					TargetURL:  targetURL,
+				})
+			}
+		}
 	}
 
 	if strings.ToLower(format) == "json" {
 		out := map[string]any{
-			"target_url":     targetURL,
-			"target_slug":    targetSlug,
-			"total_findings": len(findings),
-			"findings":       findings,
-			"raw_dump_file":  dumpFile,
+			"untrusted_target_content": true,
+			"content_security_note":    untrustedTargetContentNote,
+			"target_url":               targetURL,
+			"target_slug":              targetSlug,
+			"total_findings":           len(findings),
+			"findings":                 findings,
+			"raw_dump_file":            dumpRel,
 		}
 		data, _ := json.MarshalIndent(out, "", "  ")
 		return mcp.NewToolResultText(string(data)), nil
@@ -214,9 +334,10 @@ func (s *Server) handleNucleiScan(ctx context.Context, request mcp.CallToolReque
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("### 🎯 Nuclei Vulnerability Scan Results: `%s`\n\n", targetURL))
+	sb.WriteString(fmt.Sprintf("> ⚠️ `[UNTRUSTED_TARGET_CONTENT]` %s\n\n", untrustedTargetContentNote))
 	sb.WriteString(fmt.Sprintf("- **Total Templates Triggered**: `%d`\n", len(findings)))
 	sb.WriteString(fmt.Sprintf("- **Rate Limit Enforced**: `%d req/s`\n", rateLimit))
-	sb.WriteString(fmt.Sprintf("- **Full Output Dump**: `%s`\n\n", dumpFile))
+	sb.WriteString(fmt.Sprintf("- **Full Output Dump**: `%s`\n\n", dumpRel))
 
 	if len(findings) == 0 {
 		sb.WriteString("✅ **No template vulnerabilities detected.** Target is secured against specified tags/CVE checks.\n")

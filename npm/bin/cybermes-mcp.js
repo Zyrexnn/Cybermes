@@ -24,7 +24,7 @@ function parseTargetClients(args) {
   const targeted = new Set();
   const knownGeneralFlags = new Set([
     'install', 'uninstall', 'remove', 'status', 'doctor', 'help', '-help', '--help', '-h',
-    'tools', 'skills', 'config', 'update', 'upgrade', '--dry-run', '--force', '--local', '--global', '-g', '--all'
+    'tools', 'skills', 'config', 'update', 'upgrade', '--dry-run', '--force', '--local', '--global', '-g', '--npx', '--all'
   ]);
 
   for (const arg of args) {
@@ -137,6 +137,7 @@ async function main() {
       force,
       useLocal,
       useGlobal,
+      useNpx,
       localBinPath: localBin,
       clients: targetClients.join(','),
     });

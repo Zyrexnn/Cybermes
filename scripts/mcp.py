@@ -41,6 +41,20 @@ if hasattr(sys.stderr, "reconfigure"):
         pass
 
 ANSI_REGEX = re.compile(r"\x1b\[[0-9;]*m")
+NPM_PKG_REGEX = re.compile(
+    r"^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(?:@[a-zA-Z0-9._^~>=<+-]+)?$"
+)
+
+
+def is_valid_npm_package(name: str) -> bool:
+    if not isinstance(name, str):
+        return False
+    cleaned = name.strip()
+    if not cleaned or cleaned != name or cleaned.startswith("-"):
+        return False
+    if ".." in cleaned or "://" in cleaned:
+        return False
+    return bool(NPM_PKG_REGEX.fullmatch(cleaned))
 
 def visible_len(text: str) -> int:
     return len(ANSI_REGEX.sub("", text))
@@ -142,14 +156,17 @@ def probe_mcp_server(name: str, config: dict, timeout_sec: float = 3.5) -> tuple
     if not cmd:
         return False, "No command specified", 0.0
 
-    resolved_cmd = shutil.which(cmd) or cmd
-    full_cmd = [resolved_cmd] + args
+    resolved_cmd = shutil.which(cmd)
+    if not resolved_cmd:
+        if Path(cmd).is_file():
+            resolved_cmd = str(Path(cmd))
+        else:
+            return False, f"'{cmd}' not found in PATH", 0.0
+
+    full_cmd = [resolved_cmd] + [str(a) for a in args]
     start_time = time.perf_counter()
 
     try:
-        if not shutil.which(cmd) and not Path(cmd).is_file():
-            return False, f"'{cmd}' not found in PATH", 0.0
-
         proc = subprocess.Popen(
             full_cmd,
             stdin=subprocess.PIPE,
@@ -157,7 +174,7 @@ def probe_mcp_server(name: str, config: dict, timeout_sec: float = 3.5) -> tuple
             stderr=subprocess.PIPE,
             env=env_vars,
             text=True,
-            shell=IS_WINDOWS,
+            shell=False,
             bufsize=1,
         )
 
@@ -196,8 +213,9 @@ def probe_mcp_server(name: str, config: dict, timeout_sec: float = 3.5) -> tuple
 def cmd_status(config_path: Path, run_probe: bool = True):
     UI.header(
         "MCP SERVER DIAGNOSTICS & HEALTH CHECK",
-        f"Config: {config_path} | OS: {platform.system()} ({platform.machine()})"
+        f"OS: {platform.system()} ({platform.machine()})"
     )
+    print(f"\n  {UI.BOLD}Config:{UI.RESET} {config_path}")
     
     cfg = load_config(config_path)
     active_servers = cfg.get("mcpServers", {})
@@ -206,7 +224,7 @@ def cmd_status(config_path: Path, run_probe: bool = True):
     total_active = len(active_servers)
     total_disabled = len(disabled_servers)
 
-    print(f"\n  {UI.BOLD}Summary:{UI.RESET} {UI.GREEN}{total_active} Active{UI.RESET} | {UI.DARK_GRAY}{total_disabled} Disabled{UI.RESET}\n")
+    print(f"  {UI.BOLD}Summary:{UI.RESET} {UI.GREEN}{total_active} Active{UI.RESET} | {UI.DARK_GRAY}{total_disabled} Disabled{UI.RESET}\n")
 
     if not active_servers and not disabled_servers:
         print(f"  {UI.badge('INFO', 'warn')} No MCP servers configured in this file.")
@@ -308,12 +326,21 @@ def cmd_optimize(config_path: Path):
     
     npx_targets = []
     for name, s_cfg in active.items():
-        cmd = s_cfg.get("command", "")
-        args = s_cfg.get("args", [])
-        if cmd == "npx" and "-y" in args:
-            for a in args:
-                if a not in ["-y", "-p", "--quiet"]:
-                    npx_targets.append((name, a))
+        cmd = str(s_cfg.get("command", ""))
+        args = [str(a) for a in s_cfg.get("args", [])]
+        effective_args = None
+        if cmd.lower() in ("npx", "npx.cmd") and "-y" in args:
+            effective_args = args
+        elif cmd.lower() in ("cmd", "cmd.exe") and len(args) >= 3 and args[0].lower() == "/c" and args[1].lower() in ("npx", "npx.cmd") and "-y" in args[2:]:
+            effective_args = args[2:]
+
+        if effective_args:
+            for a in effective_args:
+                if a not in ("-y", "-p", "--quiet"):
+                    if is_valid_npm_package(a):
+                        npx_targets.append((name, a))
+                    else:
+                        print(f"  {UI.badge('WARN', 'warn')} Skipping invalid/unsafe npm package spec for '{name}': {a}")
                     break
 
     if not npx_targets:
@@ -335,9 +362,12 @@ def cmd_optimize(config_path: Path):
         return
 
     for name, pkg in npx_targets:
+        if not is_valid_npm_package(pkg):
+            print(f"  {UI.badge('WARN', 'warn')} Refusing to install unsafe package spec: {pkg}")
+            continue
         print(f"\n  {UI.badge('INSTALL', 'info')} Installing {UI.BOLD}{pkg}{UI.RESET} globally...")
         try:
-            res = subprocess.run([npm_path, "install", "-g", pkg], capture_output=True, text=True, shell=IS_WINDOWS)
+            res = subprocess.run([npm_path, "install", "-g", "--", pkg], capture_output=True, text=True, shell=False)
             if res.returncode == 0:
                 print(f"  {UI.badge('SUCCESS', 'ok')} Package {pkg} installed successfully.")
             else:
@@ -349,7 +379,8 @@ def cmd_optimize(config_path: Path):
 
 
 def cmd_backup_restore(config_path: Path):
-    UI.header("BACKUP & RESTORE CONFIG", f"Path: {config_path}")
+    UI.header("BACKUP & RESTORE CONFIG", "Create or restore snapshots of your MCP config")
+    print(f"\n  {UI.BOLD}Config:{UI.RESET} {config_path}\n")
     
     parent_dir = config_path.parent
     backups = sorted(parent_dir.glob(f"{config_path.name}.bak-*"), reverse=True)
@@ -390,8 +421,9 @@ def interactive_menu(config_path: Path):
     while True:
         UI.header(
             "MCP CONTROLLER (Universal Cross-Platform)",
-            f"OS: {platform.system()} | Python {platform.python_version()} | Config: {config_path.name}"
+            f"OS: {platform.system()} | Python {platform.python_version()}"
         )
+        print(f"  {UI.BOLD}Config:{UI.RESET} {config_path}\n")
         print(f"  [1] Status & Health Check (Latency probe & diagnostics)")
         print(f"  [2] Toggle Server ON / OFF (Optimize RAM & AI token usage)")
         print(f"  [3] Optimize Startup (Pre-cache npx packages)")
@@ -427,7 +459,7 @@ def main():
     parser.add_argument("--no-probe", action="store_true", help="Skip live stdio latency probe during status check")
 
     args = parser.parse_args()
-    config_path = Path(args.config) if args.config else get_default_config_path()
+    config_path = Path(args.config).expanduser().resolve() if args.config else get_default_config_path().resolve()
 
     if args.command == "status":
         cmd_status(config_path, run_probe=not args.no_probe)

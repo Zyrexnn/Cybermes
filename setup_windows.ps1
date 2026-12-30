@@ -60,8 +60,20 @@ Write-Host "[*] Upgrading pip and installing dependencies..." -ForegroundColor G
 if (Get-Command npm -ErrorAction SilentlyContinue) {
     Write-Host "[*] Setting up MCP servers..." -ForegroundColor Gray
     try {
-        & npm install --prefix "$CYBERMES_DIR" @modelcontextprotocol/server-puppeteer @modelcontextprotocol/server-filesystem 2>$null
-    } catch {}
+        $lockFile = Join-Path $CYBERMES_DIR "package-lock.json"
+        if (Test-Path $lockFile) {
+            & npm ci --prefix "$CYBERMES_DIR" --omit=dev
+        } else {
+            & npm install --prefix "$CYBERMES_DIR" --no-save `
+                "@modelcontextprotocol/server-puppeteer@2025.5.12" `
+                "@modelcontextprotocol/server-filesystem@2026.7.10"
+        }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[!] Optional MCP npm package setup exited with code $LASTEXITCODE" -ForegroundColor DarkYellow
+        }
+    } catch {
+        Write-Host "[!] Optional MCP npm package setup failed: $_" -ForegroundColor DarkYellow
+    }
 }
 
 # 5. Synchronize skills

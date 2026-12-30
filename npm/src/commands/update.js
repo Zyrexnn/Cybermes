@@ -74,18 +74,18 @@ async function runUpdate(options = {}) {
     console.log(`  ${badge('NOTICE', 'warn')} ${ANSI.gray}Global npm install skipped (not installed globally or missing permissions).${ANSI.reset}\n`);
   }
 
-  // 2. Pre-cache native engine binary
-  console.log(`  ${badge('STEP 2/3', 'info')} Synchronizing native binary engine...`);
+  // 2. Pre-cache native release engine binary (~/.cybermes/bin)
+  console.log(`  ${badge('STEP 2/3', 'info')} Synchronizing native release binary cache...`);
   try {
-    const binPath = await getOrDownloadBinary('auto');
+    const binPath = await getOrDownloadBinary('release');
     const check = testBinaryExecution(binPath);
     if (check.ok) {
-      console.log(`  ${badge('READY', 'success')} Engine verified: ${ANSI.dim}${binPath}${ANSI.reset}\n`);
+      console.log(`  ${badge('READY', 'success')} Release cache verified: ${ANSI.dim}${binPath}${ANSI.reset}\n`);
     } else {
       console.log(`  ${badge('WARN', 'warn')} Binary present but execution check returned: ${check.error}\n`);
     }
   } catch (err) {
-    console.log(`  ${badge('ERROR', 'error')} Failed to retrieve native binary: ${ANSI.red}${err.message}${ANSI.reset}\n`);
+    console.log(`  ${badge('ERROR', 'error')} Failed to refresh release binary cache: ${ANSI.red}${err.message}${ANSI.reset}\n`);
   }
 
   // 3. Prune outdated cache files

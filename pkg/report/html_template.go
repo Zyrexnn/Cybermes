@@ -38,9 +38,9 @@ const reportHTMLTemplate = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none';">
 <title>Security Assessment Report — {{ .Target }}</title>
 <style>
-  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
   :root {
     --bg: #0f172a;
@@ -607,6 +607,11 @@ var (
 	linkRe   = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
 )
 
+func isAllowedLinkURL(rawURL string) bool {
+	u := strings.ToLower(strings.TrimSpace(html.UnescapeString(rawURL)))
+	return strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "mailto:")
+}
+
 func formatInlineMarkdown(text string) string {
 	escaped := html.EscapeString(text)
 	// Replace backticks
@@ -615,8 +620,18 @@ func formatInlineMarkdown(text string) string {
 	escaped = boldRe.ReplaceAllString(escaped, `<strong>$1</strong>`)
 	// Replace italic
 	escaped = italicRe.ReplaceAllString(escaped, `<em>$1</em>`)
-	// Replace links
-	escaped = linkRe.ReplaceAllString(escaped, `<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>`)
+	// Replace links strictly allowing http://, https://, and mailto: (blocks javascript:/data: XSS, F-09)
+	escaped = linkRe.ReplaceAllStringFunc(escaped, func(match string) string {
+		sub := linkRe.FindStringSubmatch(match)
+		if len(sub) != 3 {
+			return match
+		}
+		label, href := sub[1], sub[2]
+		if !isAllowedLinkURL(href) {
+			return label + " (" + href + ")"
+		}
+		return `<a href="` + href + `" target="_blank" rel="noopener noreferrer">` + label + `</a>`
+	})
 	return escaped
 }
 
@@ -686,7 +701,7 @@ func GenerateHTMLDashboard(targetDir string, data *SummaryData) (string, error) 
 	}
 
 	htmlPath := filepath.Join(targetDir, "report.html")
-	if err := os.WriteFile(htmlPath, buf.Bytes(), 0644); err != nil {
+	if err := writeFileAtomic(htmlPath, buf.Bytes(), 0644); err != nil {
 		return "", fmt.Errorf("failed to write report.html: %w", err)
 	}
 

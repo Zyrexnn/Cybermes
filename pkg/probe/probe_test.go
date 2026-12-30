@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -152,6 +153,37 @@ func TestProbeNative_WithAuthHeadersAndCookies(t *testing.T) {
 
 	if res.StatusCode != 200 {
 		t.Fatalf("Expected status 200, got %d", res.StatusCode)
+	}
+}
+
+func TestProbeNative_RedirectValidatorBlocksOutOfScope(t *testing.T) {
+	outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OUTSIDE-SECRET"))
+	}))
+	defer outside.Close()
+
+	inScope := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, outside.URL+"/secret", http.StatusFound)
+	}))
+	defer inScope.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := ProbeNative(ctx, ProbeOptions{
+		TargetURL:       inScope.URL,
+		Timeout:         3 * time.Second,
+		FollowRedirects: true,
+		RedirectValidator: func(nextURL string) error {
+			if strings.HasPrefix(nextURL, outside.URL) {
+				return fmt.Errorf("blocked by scope: %s", nextURL)
+			}
+			return nil
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "blocked by scope") {
+		t.Fatalf("expected out-of-scope redirect to be blocked, got err=%v", err)
 	}
 }
 

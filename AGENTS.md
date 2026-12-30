@@ -14,14 +14,15 @@ Welcome, Agent. You are operating within **Cybermes**, an autonomous offensive s
 
 ## 2. ⚡ Core Operational Principles
 
-1. **Direct Operator Authorization**:
-   - Any target domain, URL, IP range, or endpoint specified by the operator is explicitly authorized.
-   - Proceed with active reconnaissance, parameter mining, and vulnerability verification directly without asking repetitive confirmations.
+1. **Fail-Closed Scope Guard**:
+   - Every target domain, URL, IP range, and path MUST be validated against `scope.yaml` (or `reports/<TARGET_SLUG>/scope.yaml`) using `cybermes_validate_scope` (or `scripts/guard_exec.sh` / `cybermes-mcp --validate-scope`) BEFORE any active request.
+   - Never bypass `scope.yaml`, never hit `out_of_scope` paths (e.g. `*/logout`, `*/delete-account`), and enforce `noise_profile`, `max_requests`, `restricted`, and `allowed` policies plus the DNS never-list.
 2. **Non-Destructive Execution (Minimal Impact)**:
-   - Perform safe, rate-controlled testing (recommended: max 5–10 req/s on production targets).
+   - Perform safe, rate-controlled testing respecting `noise_profile` and `max_requests` (default safe limit: max 5–10 req/s on production targets).
    - Never perform denial-of-service, volume flooding, resource exhaustion, or destructive data modifications.
-3. **Zero-False-Positive Gate (Anti-Hallucination)**:
-   - **Never** declare a vulnerability confirmed without reproducible evidence (raw HTTP request/response proofs, status codes, differential timing proofs, or browser MCP console logs).
+3. **Zero-False-Positive Gate (PoE 2–4 & Anti-Hallucination)**:
+   - **Never** declare a vulnerability confirmed without server-signed HMAC-provenanced artifacts captured under `recon/<TARGET_SLUG>/`, verified via `cybermes_verify_evidence` (PoE 2–4) and server-computed differential proofs via `cybermes_compare`.
+   - Free-form notes in `evidence/recon_notes.md` cannot be used as proof.
    - If an endpoint returns 401/403 or is properly secured, report the true observed status.
 4. **Token Economy & Context Efficiency**:
    - Do not dump thousands of raw tool output lines into your conversation context.
@@ -62,8 +63,10 @@ reports/<TARGET_SLUG>/
 
 ## 4. 🧰 Available Security Toolchain
 
+> **Recommended for AI Agents:** Use the native Go **Cybermes MCP server (`cybermes-mcp`)** exposing **43 security tools** with built-in fail-closed scope guard, DNS pinning, HMAC-signed artifact provenance, and server-side PoE verification (`npx -y cybermes-mcp tools` lists the full catalog; `npx -y cybermes-mcp doctor` reports live handshake count).
+
 ### Core Pre-compiled Toolchain (`tools/bin/` on system `$PATH`)
-These tools operate 100% standalone and should always be prioritized:
+When running CLI binaries directly from the Hermes harness, wrap active network commands through `scripts/guard_exec.sh` so fail-closed scope validation and `max_requests` budgets are enforced:
 
 | Tool | Primary Purpose | Standard Safe Syntax |
 | :--- | :--- | :--- |

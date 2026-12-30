@@ -87,7 +87,7 @@ func init() {
 		expr     string
 	}{
 		// AWS
-		{"AWS_ACCESS_KEY", SevCritical, "aws", `\b(AKIA|ASIA)[0-9A-Z]{16}\b`},
+		{"AWS_ACCESS_KEY", SevCritical, "aws", `\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`},
 		{"AWS_SECRET_TYPED", SevCritical, "aws", `(?i)aws[_\-]?secret[_\-]?access[_\-]?key['"\s:=]+([A-Za-z0-9/+=]{40})`},
 		{"AWS_SECRET_LOOSE", SevHigh, "aws", `(?i)aws(.{0,20})?(secret|sk)['"=: ]+([0-9a-z/+=]{40})`},
 
@@ -246,11 +246,18 @@ func ScanDirectory(dirPath string, maxWorkers int) ([]Finding, error) {
 		if err != nil {
 			return nil
 		}
+		// Never follow symlinks during directory scanning (prevents symlink escape, C-4).
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
 		if info.IsDir() {
 			name := strings.ToLower(info.Name())
 			if _, ignore := ignoredDirs[name]; ignore {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if !info.Mode().IsRegular() {
 			return nil
 		}
 

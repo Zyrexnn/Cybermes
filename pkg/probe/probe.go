@@ -4,18 +4,25 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+var probeRawSeq atomic.Uint64
 
 var titleRegex = regexp.MustCompile(`(?i)<title[^>]*>([^<]+)</title>`)
 
@@ -46,19 +53,28 @@ type ProbeResult struct {
 	Technologies   []string          `json:"technologies"`
 	TLSInfo        *TLSInfo          `json:"tls_info,omitempty"`
 	Headers        map[string]string `json:"headers,omitempty"`
+	SetCookies     []string          `json:"set_cookies,omitempty"`
+	RawPath        string            `json:"raw_path,omitempty"`
+	ResponseOffset int64             `json:"-"`
+	ResponseSHA256 string            `json:"-"`
 	EngineUsed     string            `json:"engine_used"`
 }
 
 // ProbeOptions defines configuration parameters for probing.
 type ProbeOptions struct {
-	TargetURL       string
-	Timeout         time.Duration
-	FollowRedirects bool
-	ToolsDir        string
-	UserAgent       string
-	PreferHttpx     bool
-	Headers         map[string]string
-	Cookies         string
+	TargetURL         string
+	Timeout           time.Duration
+	FollowRedirects   bool
+	ToolsDir          string
+	UserAgent         string
+	PreferHttpx       bool
+	Headers           map[string]string
+	Cookies           string
+	SaveRaw           bool
+	RawDir            string
+	RedirectValidator func(nextURL string) error
+	HTTPClient        *http.Client
+	ProxyURL          string
 }
 
 // ExtractTitle finds the <title> tag text inside an HTML body.
@@ -85,7 +101,10 @@ func ProbeTarget(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 	if opts.PreferHttpx {
 		res, err := ProbeHttpx(ctx, opts)
 		if err == nil && res != nil {
-			return res, nil
+			// Post-validate final URL if RedirectValidator is configured
+			if opts.RedirectValidator == nil || res.URL == "" || opts.RedirectValidator(res.URL) == nil {
+				return res, nil
+			}
 		}
 		// Fallback cleanly to native Go
 	}
@@ -106,23 +125,59 @@ func ProbeNative(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 	}
 
 	var tlsState *tls.ConnectionState
-	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: true, // Assessment mode allows self-signed/internal certs
-		},
-		DisableKeepAlives: true,
-	}
-
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   opts.Timeout,
-	}
-
 	var redirectURL string
-	if !opts.FollowRedirects {
-		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			redirectURL = req.URL.String()
-			return http.ErrUseLastResponse
+	var client *http.Client
+	if opts.HTTPClient != nil {
+		// Clone client shell so we preserve guarded Transport & CheckRedirect while capturing redirectURL
+		baseCheckRedirect := opts.HTTPClient.CheckRedirect
+		c := *opts.HTTPClient
+		c.Timeout = opts.Timeout
+		c.CheckRedirect = func(nextReq *http.Request, via []*http.Request) error {
+			redirectURL = nextReq.URL.String()
+			if baseCheckRedirect != nil {
+				if err := baseCheckRedirect(nextReq, via); err != nil {
+					return err
+				}
+			} else if !opts.FollowRedirects {
+				return http.ErrUseLastResponse
+			}
+			if opts.RedirectValidator != nil {
+				if err := opts.RedirectValidator(nextReq.URL.String()); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		client = &c
+	} else {
+		transport := &http.Transport{
+			TLSClientConfig: &tls.Config{
+				InsecureSkipVerify: true, // Assessment mode allows self-signed/internal certs
+			},
+			DisableKeepAlives: true,
+		}
+		client = &http.Client{
+			Transport: transport,
+			Timeout:   opts.Timeout,
+			CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
+				redirectURL = nextReq.URL.String()
+				if !opts.FollowRedirects {
+					return http.ErrUseLastResponse
+				}
+				if len(via) >= 10 {
+					return fmt.Errorf("stopped after 10 redirects")
+				}
+				if opts.RedirectValidator != nil {
+					if err := opts.RedirectValidator(nextReq.URL.String()); err != nil {
+						return err
+					}
+				}
+				if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && strings.EqualFold(nextReq.URL.Scheme, "http") {
+					nextReq.Header.Del("Authorization")
+					nextReq.Header.Del("Cookie")
+				}
+				return nil
+			},
 		}
 	}
 
@@ -164,6 +219,7 @@ func ProbeNative(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 	for k, v := range resp.Header {
 		headerMap[k] = strings.Join(v, ", ")
 	}
+	setCookies := append([]string(nil), resp.Header.Values("Set-Cookie")...)
 
 	title := ExtractTitle(bodyStr)
 	serverHeader := resp.Header.Get("Server")
@@ -188,6 +244,55 @@ func ProbeNative(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 		}
 	}
 
+	var rawPath string
+	var respOffset int64
+	var respSHA string
+	if opts.SaveRaw && opts.RawDir != "" {
+		if err := os.MkdirAll(opts.RawDir, 0755); err == nil {
+			fileName := fmt.Sprintf("probe_%d_%d.txt", time.Now().UnixNano(), probeRawSeq.Add(1))
+			fullPath := filepath.Join(opts.RawDir, fileName)
+			var rawBuf strings.Builder
+			reqURI := parsedURL.RequestURI()
+			if reqURI == "" {
+				reqURI = "/"
+			}
+			rawBuf.WriteString(fmt.Sprintf("%s %s HTTP/1.1\nHost: %s\n", req.Method, reqURI, parsedURL.Host))
+			reqHeaderKeys := make([]string, 0, len(req.Header))
+			for k := range req.Header {
+				reqHeaderKeys = append(reqHeaderKeys, k)
+			}
+			sort.Strings(reqHeaderKeys)
+			for _, k := range reqHeaderKeys {
+				valStr := strings.Join(req.Header[k], ", ")
+				if strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "Cookie") {
+					valStr = "[REDACTED]"
+				}
+				rawBuf.WriteString(fmt.Sprintf("%s: %s\n", k, valStr))
+			}
+			rawBuf.WriteString("\n--- RESPONSE ---\n")
+			respOffset = int64(rawBuf.Len())
+			var respBuf strings.Builder
+			respBuf.WriteString(fmt.Sprintf("%s %d %s\n", resp.Proto, resp.StatusCode, http.StatusText(resp.StatusCode)))
+			respHeaderKeys := make([]string, 0, len(resp.Header))
+			for k := range resp.Header {
+				respHeaderKeys = append(respHeaderKeys, k)
+			}
+			sort.Strings(respHeaderKeys)
+			for _, k := range respHeaderKeys {
+				respBuf.WriteString(fmt.Sprintf("%s: %s\n", k, strings.Join(resp.Header[k], ", ")))
+			}
+			respBuf.WriteString("\n")
+			respBuf.Write(bodyBytes)
+			respStr := respBuf.String()
+			sum := sha256.Sum256([]byte(respStr))
+			respSHA = hex.EncodeToString(sum[:])
+			rawBuf.WriteString(respStr)
+			if err := os.WriteFile(fullPath, []byte(rawBuf.String()), 0600); err == nil {
+				rawPath = fullPath
+			}
+		}
+	}
+
 	return &ProbeResult{
 		URL:            rawTarget,
 		Scheme:         parsedURL.Scheme,
@@ -204,6 +309,10 @@ func ProbeNative(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 		Technologies:   techs,
 		TLSInfo:        tlsInfo,
 		Headers:        headerMap,
+		SetCookies:     setCookies,
+		RawPath:        rawPath,
+		ResponseOffset: respOffset,
+		ResponseSHA256: respSHA,
 		EngineUsed:     "native_go",
 	}, nil
 }
@@ -243,7 +352,14 @@ func ProbeHttpx(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 		"-title",
 		"-tech-detect",
 		"-json",
+		"-irr",
 		"-timeout", fmt.Sprintf("%d", timeoutSec),
+	}
+	if opts.ProxyURL != "" {
+		args = append(args, "-http-proxy", opts.ProxyURL)
+	}
+	if opts.FollowRedirects {
+		args = append(args, "-fr")
 	}
 
 	if opts.Cookies != "" {
@@ -286,6 +402,9 @@ func ProbeHttpx(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 		Port        string   `json:"port"`
 		Scheme      string   `json:"scheme"`
 		ContentType string   `json:"content_type"`
+		Request     string   `json:"request"`
+		RawHeader   string   `json:"raw_header"`
+		Body        string   `json:"body"`
 		TLS         *struct {
 			Version string `json:"version"`
 			Subject string `json:"subject_dn"`
@@ -318,6 +437,42 @@ func ProbeHttpx(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 		}
 	}
 
+	var rawPath string
+	var respOffset int64
+	var respSHA string
+	if opts.SaveRaw && opts.RawDir != "" {
+		if err := os.MkdirAll(opts.RawDir, 0755); err == nil {
+			fileName := fmt.Sprintf("probe_%d_%d.txt", time.Now().UnixNano(), probeRawSeq.Add(1))
+			fullPath := filepath.Join(opts.RawDir, fileName)
+			var rawBuf strings.Builder
+			reqSection := redactRawHeaders(httpxOut.Request)
+			if strings.TrimSpace(reqSection) == "" {
+				reqSection = fmt.Sprintf("GET %s HTTP/1.1\nHost: %s\n", opts.TargetURL, httpxOut.Host)
+			}
+			rawBuf.WriteString(strings.TrimRight(reqSection, "\r\n"))
+			rawBuf.WriteString("\n\n--- RESPONSE ---\n")
+			respOffset = int64(rawBuf.Len())
+			var respBuf strings.Builder
+			if strings.TrimSpace(httpxOut.RawHeader) != "" {
+				respBuf.WriteString(strings.TrimRight(httpxOut.RawHeader, "\r\n"))
+				respBuf.WriteString("\n\n")
+			} else {
+				respBuf.WriteString(fmt.Sprintf("HTTP/1.1 %d %s\nContent-Type: %s\n\n", httpxOut.StatusCode, http.StatusText(httpxOut.StatusCode), httpxOut.ContentType))
+			}
+			respBuf.WriteString(httpxOut.Body)
+			respStr := respBuf.String()
+			sum := sha256.Sum256([]byte(respStr))
+			respSHA = hex.EncodeToString(sum[:])
+			rawBuf.WriteString(respStr)
+			if err := os.WriteFile(fullPath, []byte(rawBuf.String()), 0600); err == nil {
+				_ = os.Chmod(fullPath, 0600)
+				rawPath = fullPath
+			}
+		}
+	}
+
+	headers, setCookies := parseRawHTTPHeaders(httpxOut.RawHeader)
+
 	return &ProbeResult{
 		URL:            httpxOut.URL,
 		Scheme:         httpxOut.Scheme,
@@ -331,8 +486,69 @@ func ProbeHttpx(ctx context.Context, opts ProbeOptions) (*ProbeResult, error) {
 		ResponseTimeMs: duration.Milliseconds(),
 		Technologies:   httpxOut.Tech,
 		TLSInfo:        tlsInfo,
+		Headers:        headers,
+		SetCookies:     setCookies,
+		RawPath:        rawPath,
+		ResponseOffset: respOffset,
+		ResponseSHA256: respSHA,
 		EngineUsed:     "httpx",
 	}, nil
+}
+
+// parseRawHTTPHeaders parses an HTTP response header block into a header map
+// (preserving original casing) and separate Set-Cookie values (avoiding comma
+// splitting ambiguity).
+func parseRawHTTPHeaders(raw string) (map[string]string, []string) {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(raw, "\n")
+	var headers map[string]string
+	var setCookies []string
+	for i, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if i == 0 && strings.HasPrefix(strings.ToUpper(line), "HTTP/") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		key := strings.TrimSpace(k)
+		val := strings.TrimSpace(v)
+		if key == "" {
+			continue
+		}
+		if headers == nil {
+			headers = make(map[string]string)
+		}
+		if strings.EqualFold(key, "Set-Cookie") {
+			setCookies = append(setCookies, val)
+		}
+		if existing, exists := headers[key]; exists {
+			headers[key] = existing + ", " + val
+		} else {
+			headers[key] = val
+		}
+	}
+	return headers, setCookies
+}
+
+func redactRawHeaders(rawReq string) string {
+	if rawReq == "" {
+		return ""
+	}
+	lines := strings.Split(strings.ReplaceAll(rawReq, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		if k, _, ok := strings.Cut(line, ":"); ok {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if lk == "authorization" || lk == "cookie" {
+				lines[i] = strings.TrimSpace(k) + ": [REDACTED]"
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func tlsVersionToString(v uint16) string {

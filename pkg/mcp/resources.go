@@ -72,9 +72,6 @@ func (s *Server) handleReadSkillsIndexResource(ctx context.Context, request mcp.
 			repInfo = fmt.Sprintf("📊 %d reports", sk.ReportCount)
 		}
 		desc := strings.ReplaceAll(sk.Description, "|", "\\|")
-		if len(desc) > 80 {
-			desc = desc[:77] + "..."
-		}
 		sb.WriteString(fmt.Sprintf("| [`%s`](skills://%s) | %s | %s |\n", sk.Name, sk.Name, repInfo, desc))
 	}
 

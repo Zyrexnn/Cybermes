@@ -28,10 +28,12 @@ function printGeneralHelp() {
     ${ANSI.green}help, -help, --help${ANSI.reset}  Display this documentation or contextual help for a command
 
   ${ANSI.bold}TARGET CLIENT FLAGS (Install / Configure specific IDEs only):${ANSI.reset}
-    ${ANSI.cyan}--gemini, --antigravity${ANSI.reset}   Google Antigravity / Gemini CLI & IDE
+    ${ANSI.cyan}--gemini, --antigravity${ANSI.reset}   Google Antigravity / Gemini IDE
+    ${ANSI.cyan}--gemini-cli${ANSI.reset}              Google Gemini CLI (~/.gemini/settings.json)
+    ${ANSI.cyan}--vscode, --copilot${ANSI.reset}       VS Code Native MCP / GitHub Copilot
     ${ANSI.cyan}--cursor${ANSI.reset}                  Cursor IDE
     ${ANSI.cyan}--claude, --desktop${ANSI.reset}       Claude Desktop
-    ${ANSI.cyan}--kilo, --kilo-code${ANSI.reset}       Kilo Code IDE
+    ${ANSI.cyan}--kilo, --kilo-code${ANSI.reset}       Kilo Code IDE & VS Code Extension
     ${ANSI.cyan}--opencode${ANSI.reset}                OpenCode Interpreter
     ${ANSI.cyan}--windsurf${ANSI.reset}                Windsurf IDE (Codeium)
     ${ANSI.cyan}--cline${ANSI.reset}                   Cline (VS Code Extension)
@@ -45,6 +47,7 @@ function printGeneralHelp() {
 
   ${ANSI.bold}EXECUTION & INJECTION OPTIONS:${ANSI.reset}
     ${ANSI.yellow}--global, -g${ANSI.reset}            Wire clients to spawn global 'cybermes-mcp' command
+    ${ANSI.yellow}--npx${ANSI.reset}                   Wire clients to spawn on-demand 'npx -y cybermes-mcp@latest'
     ${ANSI.yellow}--dry-run${ANSI.reset}               Preview configuration changes without writing files to disk
     ${ANSI.yellow}--force${ANSI.reset}                 Force configuration file creation even if client is not detected
     ${ANSI.yellow}--local${ANSI.reset}                 Wire client directly to local binary (tools/bin/cybermes-mcp)

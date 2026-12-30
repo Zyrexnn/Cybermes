@@ -2,6 +2,7 @@ package crawl
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -187,6 +188,82 @@ func TestCrawlNative_WithAuthHeadersAndCookies(t *testing.T) {
 	}
 	if !hasEndpointContaining("/api/v1/users/export") {
 		t.Errorf("Expected authenticated endpoint /api/v1/users/export to be discovered")
+	}
+}
+
+func TestCrawlNative_RedirectValidatorBlocksOutOfScope(t *testing.T) {
+	hitOutside := false
+	outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitOutside = true
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`<a href="/api/leaked">Leaked</a>`))
+	}))
+	defer outside.Close()
+
+	inScope := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, outside.URL+"/escape", http.StatusFound)
+	}))
+	defer inScope.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := CrawlTarget(ctx, CrawlOptions{
+		TargetURL:    inScope.URL,
+		Depth:        2,
+		MaxEndpoints: 10,
+		Timeout:      3 * time.Second,
+		PreferKatana: false,
+		RedirectValidator: func(nextURL string) error {
+			if strings.HasPrefix(nextURL, outside.URL) {
+				return fmt.Errorf("blocked by scope: %s", nextURL)
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("CrawlTarget error: %v", err)
+	}
+	if hitOutside {
+		t.Fatalf("crawler followed redirect to out-of-scope server!")
+	}
+}
+
+func TestCrawlNative_SkipsOutOfScopeQueuedSameHostLinks(t *testing.T) {
+	hitLogout := false
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<a href="/logout">Logout</a><a href="/safe">Safe</a>`))
+	})
+	mux.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {
+		hitLogout = true
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/safe", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	_, err := CrawlTarget(context.Background(), CrawlOptions{
+		TargetURL:    srv.URL,
+		Depth:        2,
+		MaxEndpoints: 10,
+		Timeout:      3 * time.Second,
+		PreferKatana: false,
+		RedirectValidator: func(nextURL string) error {
+			if strings.Contains(nextURL, "/logout") {
+				return fmt.Errorf("blocked out_of_scope path")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("CrawlTarget error: %v", err)
+	}
+	if hitLogout {
+		t.Fatalf("crawler requested out_of_scope same-host link /logout!")
 	}
 }
 

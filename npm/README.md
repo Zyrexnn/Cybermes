@@ -25,7 +25,7 @@ npx -y cybermes-mcp doctor
 # 4. View Active Client Discovery & Status Matrix:
 npx -y cybermes-mcp status
 
-# 5. List all 14+ Registered MCP Tools & Auto-Approve Permissions:
+# 5. List all Registered Native MCP Tools & Auto-Approve Permissions:
 npx -y cybermes-mcp tools
 
 # 6. Search 200+ Offline Security Playbooks & SOPs:
@@ -46,7 +46,7 @@ cybermes-mcp config set workspace "C:\MyRecon"
 | **`install`** | `cybermes-mcp install` | **Interactive Checklist Wizard** (or target specific IDEs with flags). |
 | **`doctor`** | `cybermes-mcp doctor` | **Deep Diagnostic**: Checks OS/Node runtime, verifies native binary, and tests live JSON-RPC handshake. |
 | **`status`** | `cybermes-mcp status` | Visual matrix of detected and configured AI clients. |
-| **`tools`** | `cybermes-mcp tools` | Full capability table of all 14+ active tools (including `cybermes_generate_pdf`). |
+| **`tools`** | `cybermes-mcp tools` | Full capability table of all active native tools (including `cybermes_generate_pdf`). |
 | **`skills [query]`** | `cybermes-mcp skills jwt` | Search and preview offensive methodology SOPs directly in terminal. |
 | **`config`** | `cybermes-mcp config list`<br>`cybermes-mcp config set rateLimit 15` | View and modify global settings in `~/.cybermes/config.json`. |
 | **`update` / `upgrade`** | `cybermes-mcp update`<br>`cybermes-mcp update --force` | Synchronizes latest NPM package, pre-caches native Go binary, and cleans old cache. |
@@ -72,7 +72,9 @@ cybermes-mcp install --global
 
 ---
 
-## 🛡️ Available Security Capabilities (14 Tools, 2 Resources, 2 Prompts)
+## 🛡️ Available Security Capabilities (Native Tools, Resources & Prompts)
+
+> Run `npx -y cybermes-mcp doctor` to check the live tool count from your installed binary, or `npx -y cybermes-mcp tools` for the CLI capability table.
 
 | Capability | Category | Auto-Approve | Purpose |
 | :--- | :--- | :--- | :--- |
