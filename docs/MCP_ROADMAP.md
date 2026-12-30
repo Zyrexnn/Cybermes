@@ -51,7 +51,7 @@ This document records the completed milestones, active architectural capabilitie
   ```
 - **Local Cross-Platform MCP Controller**: `scripts/mcp.py` + launchers (`mcp.bat`, `mcp.ps1`, `mcp.sh`) with live stdio JSON-RPC latency diagnostics, server ON/OFF toggling, and startup optimization.
 - **Automated Unit Testing & CI/CD**: GitHub Actions workflows (`ci.yml` & `mcp-release.yml`) cross-compiling Go binaries for Windows AMD64, Linux AMD64, macOS ARM64, and macOS AMD64, plus Node.js test suites in `npm/test.js` prior to npm publishing.
-- **Universal AI Client Integration**: Comprehensive setup guides and auto-injection support for 13+ AI clients: Google Antigravity / Gemini, Kilo Code, Cursor IDE, Claude Desktop, Windsurf, Cline, Roo Code, Claude Code CLI, Continue.dev, Zed, OpenCode, Hermes, and Codex in [`docs/MCP_SETUP.md`](MCP_SETUP.md).
+- **Universal AI Client Integration**: Comprehensive setup guides and auto-injection support for 15 AI clients: Google Antigravity / Gemini, Gemini CLI, VS Code (GitHub Copilot MCP), Kilo Code, Cursor IDE, Claude Desktop, Windsurf, Cline, Roo Code, Claude Code CLI, Continue.dev, Zed, OpenCode, Hermes, and Codex in [`docs/MCP_SETUP.md`](MCP_SETUP.md).
 
 ---
 
