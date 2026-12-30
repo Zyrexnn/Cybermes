@@ -37,6 +37,9 @@ assert.strictEqual(toolsRes.status, 0);
 assert(toolsRes.stdout.includes('cybermes_generate_pdf'), 'Tools matrix must contain cybermes_generate_pdf');
 assert(toolsRes.stdout.includes('cybermes_validate_scope'), 'Tools matrix must contain cybermes_validate_scope');
 assert(toolsRes.stdout.includes('cybermes_search_knowledge'), 'Tools matrix must contain cybermes_search_knowledge');
+assert(toolsRes.stdout.includes('cybermes_verify_evidence'), 'Tools matrix must contain cybermes_verify_evidence');
+assert(toolsRes.stdout.includes('cybermes_email_security'), 'Tools matrix must contain cybermes_email_security');
+assert(toolsRes.stdout.includes('Total Tools: 43'), 'Tools matrix must advertise all 43 registered MCP tools');
 assert(toolsRes.stdout.includes('skills://{skill_name}'), 'Tools matrix must list resources');
 console.log('  -> PASS: Tools catalog verified.');
 
@@ -188,22 +191,35 @@ assert(truncated.length <= 40, `Truncated path length (${truncated.length}) must
 assert(truncated.includes('...'), 'Truncated path must contain ellipsis');
 assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must preserve filename');
 
-// 2. Non-TTY fallback tests
+// 2. Non-TTY fallback tests (run in isolated child with ignored stdin so PTY harnesses never hang)
 (async () => {
-  const radioRes = await promptRadio('Test Radio', [
-    { id: 'opt1', name: 'Option 1' },
-    { id: 'opt2', name: 'Option 2' }
-  ], 1);
-  assert.strictEqual(radioRes, 'opt2', 'Non-TTY promptRadio should return defaultIndex option');
+  const promptModulePath = path.join(__dirname, 'src', 'utils', 'prompt.js');
+  const nonTtyScript = `
+    const assert = require('assert');
+    const { promptRadio, promptCheckbox, promptConfirm } = require(${JSON.stringify(promptModulePath)});
+    (async () => {
+      const radioRes = await promptRadio('Test Radio', [
+        { id: 'opt1', name: 'Option 1' },
+        { id: 'opt2', name: 'Option 2' }
+      ], 1);
+      assert.strictEqual(radioRes, 'opt2', 'Non-TTY promptRadio should return defaultIndex option');
 
-  const checkRes = await promptCheckbox('Test Checkbox', [
-    { id: 'c1', name: 'Client 1', checked: true },
-    { id: 'c2', name: 'Client 2', checked: false }
-  ]);
-  assert.deepStrictEqual(checkRes, ['c1'], 'Non-TTY promptCheckbox should return checked item IDs');
+      const checkRes = await promptCheckbox('Test Checkbox', [
+        { id: 'c1', name: 'Client 1', checked: true },
+        { id: 'c2', name: 'Client 2', checked: false }
+      ]);
+      assert.deepStrictEqual(checkRes, ['c1'], 'Non-TTY promptCheckbox should return checked item IDs');
 
-  const confirmRes = await promptConfirm('Confirm test?', true);
-  assert.strictEqual(confirmRes, true, 'Non-TTY promptConfirm should return default value');
+      const confirmRes = await promptConfirm('Confirm test?', true);
+      assert.strictEqual(confirmRes, true, 'Non-TTY promptConfirm should return default value');
+    })();
+  `;
+  const nonTtyRes = spawnSync(process.execPath, ['-e', nonTtyScript], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.strictEqual(nonTtyRes.status, 0, `Non-TTY prompt test failed: ${nonTtyRes.stderr || nonTtyRes.error}`);
 
   console.log('  -> PASS: Interactive prompt engine and path truncation verified.');
 
