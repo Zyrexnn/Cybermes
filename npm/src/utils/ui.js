@@ -6,8 +6,8 @@
 
 const {
   resolveBannerMode,
-  collectClientTelemetry,
   renderFullBanner,
+  renderMediumBanner,
   renderCompactBanner,
 } = require('./banner');
 
@@ -86,17 +86,18 @@ function printBanner(subtitle = '', opts = {}) {
   if (mode === 'none') return;
 
   const color = supportsColor();
-  const telemetry = opts.telemetry || collectClientTelemetry();
+  const columns = opts.columns !== undefined ? opts.columns : ((process.stdout && process.stdout.columns) || 80);
   const renderOpts = {
     version: PKG_VERSION,
     subtitle,
-    toolsCount: opts.toolsCount,
-    telemetry,
+    columns,
     color,
   };
 
   if (mode === 'full') {
     console.log(renderFullBanner(renderOpts));
+  } else if (mode === 'medium') {
+    console.log(renderMediumBanner(renderOpts));
   } else {
     console.log(renderCompactBanner(renderOpts));
     console.log('');

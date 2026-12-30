@@ -1,7 +1,9 @@
 /**
  * npm/src/utils/banner.js
- * Pure 7-bit ASCII 3-KINGDOMS offensive banner engine, compact tactical header,
- * and live client telemetry collector.
+ * Clean, responsive ASCII banner engine for Cybermes MCP:
+ *   - Pure 7-bit ASCII 34x20 shield logo (verbatim from v3_chafa_ascii.txt)
+ *   - Crisp CYBERMES ASCII wordmark directly beneath the shield
+ *   - Adapts cleanly to all terminal widths (wide / medium / narrow / non-TTY)
  * 100% Zero external dependencies.
  */
 
@@ -42,18 +44,30 @@ const SHIELD_ASCII = [
   '                ``                ',
 ];
 
+// Wide CYBERMES wordmark (68 cols) — used when terminal width >= 72
+const WORDMARK_WIDE = [
+  '██████╗██╗   ██╗██████╗ ███████╗██████╗ ███╗   ███╗███████╗███████╗',
+  '██╔════╝╚██╗ ██╔╝██╔══██╗██╔════╝██╔══██╗████╗ ████║██╔════╝██╔════╝',
+  '██║      ╚████╔╝ ██████╔╝█████╗  ██████╔╝██╔████╔██║█████╗  ███████╗',
+  '██║       ╚██╔╝  ██╔══██╗██╔══╝  ██╔══██╗██║╚██╔╝██║██╔══╝  ╚════██║',
+  '╚██████╗   ██║   ██████╔╝███████╗██║  ██║██║ ╚═╝ ██║███████╗███████║',
+  ' ╚═════╝   ╚═╝   ╚═════╝ ╚══════╝╚═╝  ╚═╝╚═╝     ╚═╝╚══════╝╚══════╝',
+];
+
+// Compact CYBERMES wordmark (33 cols) — used when 38 <= terminal width < 72
+const WORDMARK_SLIM = [
+  '▄▀▀ █▄█ ██▄ ██▀ █▀▄ █▄ ▄█ ██▀ ▄▀▀',
+  '▀▄▄  █  █▄█ █▄▄ █▀▄ █ ▀ █ █▄▄ ▄██',
+];
+
 const PALETTE = {
   reset: '\x1b[0m',
   bold: '\x1b[1m',
   dim: '\x1b[2m',
   crimson: '\x1b[38;2;239;68;68m',
-  brightRed: '\x1b[38;2;248;113;113m',
   silver: '\x1b[38;2;241;245;249m',
   steel: '\x1b[38;2;148;163;184m',
-  slate: '\x1b[38;2;100;116;139m',
   cyan: '\x1b[38;2;56;189;248m',
-  green: '\x1b[38;2;34;197;94m',
-  yellow: '\x1b[38;2;234;179;8m',
 };
 
 function c(code, text, enabled) {
@@ -61,9 +75,33 @@ function c(code, text, enabled) {
   return `${code}${text}${PALETTE.reset}`;
 }
 
-function centerLine(plainText, width = 74) {
-  const pad = Math.max(0, Math.floor((width - plainText.length) / 2));
-  return ' '.repeat(pad) + plainText;
+function colorGradient(text, fromRgb, toRgb, enabled) {
+  if (!enabled) return text;
+  let out = '';
+  const len = text.length;
+  for (let i = 0; i < len; i++) {
+    const ch = text[i];
+    if (ch === ' ') {
+      out += ch;
+      continue;
+    }
+    const t = len > 1 ? i / (len - 1) : 0;
+    const r = Math.round(fromRgb[0] + t * (toRgb[0] - fromRgb[0]));
+    const g = Math.round(fromRgb[1] + t * (toRgb[1] - fromRgb[1]));
+    const b = Math.round(fromRgb[2] + t * (toRgb[2] - fromRgb[2]));
+    out += `\x1b[38;2;${r};${g};${b}m${ch}`;
+  }
+  return out + PALETTE.reset;
+}
+
+function padLeftForCenter(visibleLen, targetWidth) {
+  return ' '.repeat(Math.max(0, Math.floor((targetWidth - visibleLen) / 2)));
+}
+
+function fitText(text, maxWidth) {
+  if (!text || text.length <= maxWidth) return text;
+  if (maxWidth <= 3) return text.slice(0, Math.max(0, maxWidth));
+  return text.slice(0, maxWidth - 3) + '...';
 }
 
 /**
@@ -117,7 +155,7 @@ function collectClientTelemetry(opts = {}) {
 
 /**
  * Resolves banner display mode based on flags, TTY state, width, and env vars.
- * @returns {'none' | 'compact' | 'full'}
+ * @returns {'none' | 'compact' | 'medium' | 'full'}
  */
 function resolveBannerMode(opts = {}) {
   const env = opts.env !== undefined ? opts.env : process.env;
@@ -136,168 +174,105 @@ function resolveBannerMode(opts = {}) {
   const isTTY = opts.isTTY !== undefined ? opts.isTTY : Boolean(process.stdout && process.stdout.isTTY);
   const columns = opts.columns !== undefined ? opts.columns : ((process.stdout && process.stdout.columns) || 80);
 
-  if (!isTTY || columns < 76) return 'compact';
+  if (!isTTY || columns < 38) return 'compact';
+  if (columns < 72) return 'medium';
   return 'full';
 }
 
-function formatClientMatrixLine(configuredNames, maxPlainWidth = 72) {
-  if (!Array.isArray(configuredNames) || configuredNames.length === 0) {
-    return {
-      plain: "0 wired -- run 'cybermes-mcp install'",
-      items: [],
-      extra: 0,
-    };
-  }
+function renderShieldAndWordmark(wordmark, canvasWidth, color, version, subtitle) {
+  const lines = [''];
 
-  const shown = [];
-  let plain = '';
+  // Skip completely blank top line when rendering so vertical spacing stays crisp
+  const shieldRows = SHIELD_ASCII.filter((row, idx) => idx > 0 || row.trim().length > 0);
+  const shieldWidth = 34;
+  const shieldPad = padLeftForCenter(shieldWidth, canvasWidth);
 
-  for (let i = 0; i < configuredNames.length; i++) {
-    const entry = `${configuredNames[i]} [OK]`;
-    const remainingAfter = configuredNames.length - (i + 1);
-    const suffixReserve = remainingAfter > 0 ? ` (+${remainingAfter} more)`.length : 0;
-    const candidate = shown.length === 0 ? entry : `${plain}, ${entry}`;
-
-    if (shown.length > 0 && candidate.length + suffixReserve > maxPlainWidth) {
-      break;
-    }
-    shown.push(configuredNames[i]);
-    plain = candidate;
-  }
-
-  const extra = configuredNames.length - shown.length;
-  if (extra > 0) {
-    plain = `${plain} (+${extra} more)`;
-  }
-
-  return { plain, items: shown, extra };
-}
-
-/**
- * Renders the full 3-KINGDOMS offensive security ASCII banner (<= 76 visible cols).
- */
-function renderFullBanner(opts = {}) {
-  const version = opts.version || DEFAULT_VERSION;
-  const subtitle = opts.subtitle || '';
-  const platform = opts.platform || os.platform();
-  const arch = opts.arch || os.arch();
-  const toolsCount = opts.toolsCount || DEFAULT_TOOLS_COUNT;
-  const telemetry = opts.telemetry || collectClientTelemetry();
-  const color = Boolean(opts.color);
-
-  const lines = [];
-  const canvasWidth = 74;
-
-  const leftWing = {
-    3: '   [recon]          ',
-    4: '      \\___\\         ',
-    9: '     *              ',
-    12: '  [validation]      ',
-    13: '      \\___          ',
-  };
-
-  const rightWing = {
-    3: '          [skills]  ',
-    4: '         ___/       ',
-    5: '        /           ',
-    9: '              *     ',
-    12: '      [reporting]   ',
-    13: '          ___/      ',
-  };
-
-  const blankWing = ' '.repeat(20);
-
-  lines.push('');
-  lines.push(c(PALETTE.steel, '  <Cybermes MCP Server. Autonomous Offensive Security MCP Server.>', color));
-  lines.push(
-    '  ' +
-      c(PALETTE.silver + PALETTE.bold, '[CYBERMES]', color) +
-      c(PALETTE.slate, '     .       *    ', color) +
-      c(PALETTE.silver, '[knowledge]', color) +
-      c(PALETTE.slate, '    *       .     ', color) +
-      c(PALETTE.silver + PALETTE.bold, `[v${version}]`, color)
-  );
-  lines.push(c(PALETTE.slate, '     :                           |           .                :', color));
-
-  for (let i = 0; i < SHIELD_ASCII.length; i++) {
-    const lRaw = leftWing[i] || blankWing;
-    const rRaw = rightWing[i] || blankWing;
-    const shieldRow = SHIELD_ASCII[i];
-
-    const lStyled = i === 3 || i === 12 ? c(PALETTE.silver, lRaw, color) : c(PALETTE.slate, lRaw, color);
-    const rStyled = i === 3 || i === 12 ? c(PALETTE.silver, rRaw, color) : c(PALETTE.slate, rRaw, color);
-    const sStyled = c(PALETTE.silver, shieldRow, color);
-
-    lines.push(lStyled + sStyled + rStyled);
-  }
-
-  lines.push(c(PALETTE.slate, '     .              .           _|||||_          .              .', color));
-  lines.push(c(PALETTE.slate, '             ___________________/|||||\\___________________', color));
-  lines.push(c(PALETTE.steel, '  -------<smart_pipe>-<secret_scan>-<search_knowledge>-<reports>-------', color));
-  lines.push('');
-
-  lines.push(c(PALETTE.crimson + PALETTE.bold, centerLine('--=< NATIVE GO CORE >=--', canvasWidth), color));
-  lines.push(c(PALETTE.silver, centerLine('recon, knowledge, validation, reporting, skills', canvasWidth), color));
-  lines.push('');
-
-  lines.push(c(PALETTE.crimson + PALETTE.bold, centerLine('--=( CLIENT MATRIX )=--', canvasWidth), color));
-  const matrix = formatClientMatrixLine(telemetry.configuredNames, 70);
-  const matrixPad = ' '.repeat(Math.max(0, Math.floor((canvasWidth - matrix.plain.length) / 2)));
-  if (matrix.items.length > 0) {
-    const styledItems = matrix.items
-      .map((name) => `${c(PALETTE.silver, name, color)} ${c(PALETTE.green, '[OK]', color)}`)
-      .join(c(PALETTE.slate, ', ', color));
-    const extraStr = matrix.extra > 0 ? c(PALETTE.steel, ` (+${matrix.extra} more)`, color) : '';
-    lines.push(matrixPad + styledItems + extraStr);
-  } else {
-    lines.push(matrixPad + c(PALETTE.yellow, matrix.plain, color));
+  for (const row of shieldRows) {
+    lines.push(shieldPad + c(PALETTE.silver, row, color));
   }
 
   lines.push('');
 
-  const engineLine = `  Engine: cybermes-mcp v${version} (${platform} ${arch}) | stdio JSON-RPC | Tools: ${toolsCount}`;
-  let clientsLine = `  Clients: ${telemetry.configured} configured / ${telemetry.detected} detected / ${telemetry.supported} supported`;
-  if (telemetry.corrupted > 0) {
-    clientsLine += ` | ${telemetry.corrupted} corrupt`;
+  const wordmarkWidth = wordmark.reduce((max, r) => Math.max(max, r.length), 0);
+  const wordmarkPad = padLeftForCenter(wordmarkWidth, canvasWidth);
+  for (const row of wordmark) {
+    lines.push(wordmarkPad + colorGradient(row, [239, 68, 68], [248, 250, 252], color));
   }
 
-  lines.push(c(PALETTE.steel, engineLine, color));
-  lines.push(c(PALETTE.steel, clientsLine, color));
+  lines.push('');
+
+  const fullTagline = `Autonomous Offensive Security MCP Server v${version}`;
+  const tagline = fullTagline.length <= canvasWidth
+    ? fullTagline
+    : fitText(`Offensive Security MCP Server v${version}`, canvasWidth);
+  lines.push(padLeftForCenter(tagline.length, canvasWidth) + c(PALETTE.steel, tagline, color));
+
   if (subtitle) {
-    const clippedSub = subtitle.length > 66 ? subtitle.slice(0, 63) + '...' : subtitle;
-    lines.push(c(PALETTE.cyan, `  Mode: ${clippedSub}`, color));
+    const cleanSub = fitText(subtitle, canvasWidth);
+    lines.push(padLeftForCenter(cleanSub.length, canvasWidth) + c(PALETTE.cyan, cleanSub, color));
   }
-  lines.push(c(PALETTE.crimson, '  Authorized offensive security engagements only.', color));
-  lines.push('');
 
+  lines.push('');
   return lines.join('\n');
 }
 
 /**
- * Renders a concise 3-4 line tactical header for narrow terminals, pipes, and AI agents.
+ * Renders the clean ASCII shield + CYBERMES wordmark banner.
+ * Automatically picks wide (68-col) or slim (33-col) wordmark based on terminal width.
+ */
+function renderFullBanner(opts = {}) {
+  const version = opts.version || DEFAULT_VERSION;
+  const subtitle = opts.subtitle || '';
+  const color = Boolean(opts.color);
+  const rawCols = opts.columns !== undefined ? opts.columns : ((process.stdout && process.stdout.columns) || 80);
+  const columns = Math.max(36, rawCols);
+
+  if (columns < 72) {
+    const canvasWidth = Math.min(columns, 68);
+    return renderShieldAndWordmark(WORDMARK_SLIM, canvasWidth, color, version, subtitle);
+  }
+
+  const canvasWidth = Math.min(columns, 72);
+  return renderShieldAndWordmark(WORDMARK_WIDE, canvasWidth, color, version, subtitle);
+}
+
+/**
+ * Renders the clean medium banner (34-col shield + 33-col slim CYBERMES wordmark).
+ */
+function renderMediumBanner(opts = {}) {
+  const version = opts.version || DEFAULT_VERSION;
+  const subtitle = opts.subtitle || '';
+  const color = Boolean(opts.color);
+  const rawCols = opts.columns !== undefined ? opts.columns : ((process.stdout && process.stdout.columns) || 50);
+  const canvasWidth = Math.max(34, Math.min(rawCols, 71));
+  return renderShieldAndWordmark(WORDMARK_SLIM, canvasWidth, color, version, subtitle);
+}
+
+/**
+ * Renders a concise 2-3 line header for very narrow terminals, pipes, and AI agents.
  */
 function renderCompactBanner(opts = {}) {
   const version = opts.version || DEFAULT_VERSION;
   const subtitle = opts.subtitle || '';
-  const platform = opts.platform || os.platform();
-  const arch = opts.arch || os.arch();
-  const toolsCount = opts.toolsCount || DEFAULT_TOOLS_COUNT;
-  const telemetry = opts.telemetry || collectClientTelemetry();
   const color = Boolean(opts.color);
+  const rawCols = opts.columns !== undefined ? opts.columns : ((process.stdout && process.stdout.columns) || 80);
+  const maxWidth = Math.max(20, rawCols);
 
-  const lines = [
-    c(PALETTE.crimson + PALETTE.bold, `CYBERMES MCP v${version}`, color) +
-      c(PALETTE.steel, ' -- ', color) +
-      c(PALETTE.silver, 'Autonomous Offensive Security MCP Server', color),
-    c(
-      PALETTE.steel,
-      `Engine: ${platform} ${arch} | stdio JSON-RPC | Tools: ${toolsCount} | Clients: ${telemetry.configured}/${telemetry.detected}/${telemetry.supported}`,
-      color
-    ),
-  ];
+  const prefix = `CYBERMES MCP v${version}`;
+  const fullLine = `${prefix} -- Autonomous Offensive Security MCP Server`;
+  const midLine = `${prefix} -- Offensive Security MCP`;
+  let titleLine;
+  if (fullLine.length <= maxWidth) {
+    titleLine = c(PALETTE.crimson + PALETTE.bold, prefix, color) + c(PALETTE.steel, fullLine.slice(prefix.length), color);
+  } else if (midLine.length <= maxWidth) {
+    titleLine = c(PALETTE.crimson + PALETTE.bold, prefix, color) + c(PALETTE.steel, midLine.slice(prefix.length), color);
+  } else {
+    titleLine = c(PALETTE.crimson + PALETTE.bold, fitText(prefix, maxWidth), color);
+  }
 
+  const lines = [titleLine];
   if (subtitle) {
-    lines.push(c(PALETTE.cyan, `> ${subtitle}`, color));
+    lines.push(c(PALETTE.cyan, fitText(subtitle, maxWidth), color));
   }
 
   return lines.join('\n');
@@ -305,9 +280,12 @@ function renderCompactBanner(opts = {}) {
 
 module.exports = {
   SHIELD_ASCII,
+  WORDMARK_WIDE,
+  WORDMARK_SLIM,
   DEFAULT_TOOLS_COUNT,
   collectClientTelemetry,
   resolveBannerMode,
   renderFullBanner,
+  renderMediumBanner,
   renderCompactBanner,
 };

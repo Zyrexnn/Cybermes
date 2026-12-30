@@ -757,8 +757,8 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
   }
   console.log('  -> PASS: Full CLI E2E lifecycle verified in isolated HOME.');
 
-  // Test 22: Pure 7-bit ASCII 3-KINGDOMS Banner Engine & Color Gating
-  console.log('[TEST 22/22] Testing 3-KINGDOMS Banner Engine & Color Gating...');
+  // Test 22: Clean Shield + CYBERMES ASCII Banner Engine & Color Gating
+  console.log('[TEST 22/27] Testing Clean Shield + CYBERMES Banner Engine & Color Gating...');
   const banner = require('./src/utils/banner');
   const ui = require('./src/utils/ui');
 
@@ -776,11 +776,12 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
   assert.strictEqual(ui.supportsColor({ isTTY: false }, { FORCE_COLOR: '1' }), true);
   assert.strictEqual(ui.supportsColor({ isTTY: true }, {}), true);
 
-  // 3. Banner mode resolution
+  // 3. Banner mode resolution across all terminal sizes
   assert.strictEqual(banner.resolveBannerMode({ json: true, isTTY: true, columns: 120 }), 'none');
   assert.strictEqual(banner.resolveBannerMode({ noBanner: true, isTTY: true, columns: 120 }), 'none');
   assert.strictEqual(banner.resolveBannerMode({ compact: true, isTTY: true, columns: 120 }), 'compact');
-  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 60 }), 'compact');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 30 }), 'compact');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 60 }), 'medium');
   assert.strictEqual(banner.resolveBannerMode({ isTTY: false, columns: 120 }), 'compact');
   assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 100, env: {} }), 'full');
   assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 100, env: { CI: '1' } }), 'compact');
@@ -789,42 +790,54 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
   assert.strictEqual(banner.resolveBannerMode({ compact: true, isTTY: false, columns: 60, env: { FORCE_BANNER: '1' } }), 'compact');
   assert.strictEqual(banner.resolveBannerMode({ json: true, isTTY: true, columns: 120, env: { FORCE_BANNER: '1' } }), 'none');
 
-  // 4. Full 3-KINGDOMS banner structure & width <= 78 visible chars
+  // 4. Clean wide banner: shield + CYBERMES wordmark, ZERO clutter, fits columns
   const full = banner.renderFullBanner({
     version: '3.6.0',
     subtitle: 'Universal AI Client Auto-Injector',
-    platform: 'linux',
-    arch: 'x64',
-    toolsCount: 43,
-    telemetry: { configured: 2, detected: 5, supported: 15, configuredNames: ['Antigravity / Gemini', 'Hermes Agent'], corrupted: 0 },
+    columns: 80,
     color: false,
   });
   assert(!/\x1b\[/.test(full), 'color: false must emit zero ANSI escapes');
+  assert(full.includes('_yyg@@  @@gy_'), 'Full banner must include shield art');
+  assert(full.includes('██████╗'), 'Wide banner must include CYBERMES wordmark');
   assert(full.includes('Autonomous Offensive Security MCP Server'), 'Full banner must include core identity string');
-  assert(full.includes('--=< NATIVE GO CORE >=--'), 'Full banner must include NATIVE GO CORE section');
-  assert(full.includes('--=( CLIENT MATRIX )=--'), 'Full banner must include CLIENT MATRIX section');
-  assert(full.includes('Antigravity / Gemini [OK], Hermes Agent [OK]'), 'Full banner must render configured clients');
-  assert(full.includes('Clients: 2 configured / 5 detected / 15 supported'), 'Full banner must render live client counts');
-  assert(full.includes('Authorized offensive security engagements only.'), 'Full banner must include authorization notice');
+  for (const clutter of ['[recon]', '[skills]', '[validation]', '[reporting]', '<smart_pipe>', 'NATIVE GO CORE', 'CLIENT MATRIX', 'Authorized offensive']) {
+    assert(!full.includes(clutter), `Clean banner must NOT include clutter: ${clutter}`);
+  }
   for (const line of full.split('\n')) {
-    assert(ui.stripAnsi(line).length <= 78, `Full banner line too wide (${ui.stripAnsi(line).length}): ${line}`);
+    assert(ui.stripAnsi(line).length <= 80, `Wide banner line too wide (${ui.stripAnsi(line).length}): ${line}`);
   }
 
-  // 5. Compact banner structure
-  const compact = banner.renderCompactBanner({
-    version: '3.6.0',
-    subtitle: 'System Diagnostic',
-    platform: 'linux',
-    arch: 'x64',
-    toolsCount: 43,
-    telemetry: { configured: 0, detected: 1, supported: 15, configuredNames: [], corrupted: 0 },
-    color: false,
-  });
-  assert(compact.split('\n').length <= 6, 'Compact banner must be <= 6 lines');
-  assert(compact.includes('Autonomous Offensive Security MCP Server'), 'Compact banner must preserve identity string');
-  assert(compact.includes('System Diagnostic'), 'Compact banner must include subtitle');
+  // 5. Responsive medium banner fits 40-col and 60-col terminals with zero wrap
+  for (const cols of [40, 50, 60]) {
+    const med = banner.renderMediumBanner({
+      version: '3.6.0',
+      subtitle: 'Client Discovery & Configuration Matrix',
+      columns: cols,
+      color: false,
+    });
+    assert(med.includes('_yyg@@  @@gy_'), `Medium banner (${cols}) must include shield art`);
+    assert(med.includes('▄▀▀ █▄█'), `Medium banner (${cols}) must include slim CYBERMES wordmark`);
+    for (const line of med.split('\n')) {
+      assert(ui.stripAnsi(line).length <= cols, `Medium banner line (${ui.stripAnsi(line).length}) exceeded ${cols} cols: ${line}`);
+    }
+  }
 
-  // 6. Corrupted client config in collectClientTelemetry never throws
+  // 6. Compact banner fits narrow terminals (e.g. 24, 32, 80 cols)
+  for (const cols of [24, 32, 80]) {
+    const compact = banner.renderCompactBanner({
+      version: '3.6.0',
+      subtitle: 'System Diagnostic',
+      columns: cols,
+      color: false,
+    });
+    assert(compact.split('\n').length <= 3, 'Compact banner must be <= 3 lines');
+    for (const line of compact.split('\n')) {
+      assert(ui.stripAnsi(line).length <= cols, `Compact banner line (${ui.stripAnsi(line).length}) exceeded ${cols} cols: ${line}`);
+    }
+  }
+
+  // 7. Corrupted client config in collectClientTelemetry never throws
   const badTel = banner.collectClientTelemetry({
     clients: [{ id: 'broken', name: 'Broken IDE', paths: ['/fake/broken.json'] }],
     existsFn: () => true,
@@ -833,7 +846,7 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
   assert.strictEqual(badTel.corrupted, 1);
   assert.strictEqual(badTel.detected, 1);
   assert.strictEqual(badTel.configured, 0);
-  console.log('  -> PASS: 3-KINGDOMS banner engine and color gating verified.');
+  console.log('  -> PASS: Clean shield + CYBERMES banner engine and responsive sizing verified.');
 
   // Test 23: Global UX Flag Parsing & Public API Banner Exports
   console.log('[TEST 23/23] Testing Global UX Flags (--no-banner, --compact, --json, --yes) & Public Exports...');
@@ -845,7 +858,8 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
   // --no-banner suppresses banner in help output
   const noBannerHelp = spawnSync(process.execPath, [SCRIPT_PATH, 'help', '--no-banner'], { encoding: 'utf8' });
   assert.strictEqual(noBannerHelp.status, 0);
-  assert(!noBannerHelp.stdout.includes('--=< NATIVE GO CORE >=--'), '--no-banner must suppress full banner');
+  assert(!noBannerHelp.stdout.includes('██████╗'), '--no-banner must suppress wide wordmark');
+  assert(!noBannerHelp.stdout.includes('▄▀▀ █▄█'), '--no-banner must suppress slim wordmark');
   assert(!noBannerHelp.stdout.includes('CYBERMES MCP v'), '--no-banner must suppress compact banner');
   assert(noBannerHelp.stdout.includes('USAGE:'), 'Help body must still render with --no-banner');
   console.log('  -> PASS: Global UX flags and public exports verified.');
