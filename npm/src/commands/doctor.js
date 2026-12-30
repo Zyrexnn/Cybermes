@@ -1,13 +1,15 @@
 /**
  * npm/src/commands/doctor.js
- * Deep diagnostic healthcheck, binary verification & live JSON-RPC MCP handshake test.
+ * Deep diagnostic healthcheck, binary verification & live JSON-RPC MCP handshake test,
+ * with actionable remediation hints and machine-readable --json output.
  * 100% Zero external dependencies.
  */
 
 const fs = require('fs');
 const os = require('os');
+const path = require('path');
 const { spawn } = require('child_process');
-const { ANSI, printBanner, printDivider, badge } = require('../utils/ui');
+const { ANSI, printBanner, printDivider } = require('../utils/ui');
 const { VERSION, getPlatformInfo, findLocalDevBinary } = require('../utils/binary');
 const { getClientDefinitions } = require('../adapters/clients');
 const { checkClientStatus } = require('../adapters/injector');
@@ -15,7 +17,6 @@ const { checkClientStatus } = require('../adapters/injector');
 function testJsonRpcHandshake(binaryPath) {
   return new Promise((resolve) => {
     let resolved = false;
-    let initialized = false;
     let toolsFound = 0;
     let buffer = '';
 
@@ -51,7 +52,6 @@ function testJsonRpcHandshake(binaryPath) {
         try {
           const msg = JSON.parse(trimmed);
           if (msg.id === 1 && msg.result) {
-            initialized = true;
             const listReq = JSON.stringify({
               jsonrpc: '2.0',
               id: 2,
@@ -87,70 +87,138 @@ function testJsonRpcHandshake(binaryPath) {
   });
 }
 
-async function runDoctor() {
-  printBanner('System Diagnostic & JSON-RPC MCP Handshake Verification');
+function formatDoctorVerdict({ healthy, nodeSupported, corruptedCount, binaryExists, handshakeOk }) {
+  if (healthy) {
+    return `  ${ANSI.green}[STATUS HEALTHY]${ANSI.reset} Cybermes MCP diagnostic completed with 0 fatal errors.\n`;
+  }
+  const issues = [];
+  if (!nodeSupported) issues.push('unsupported Node.js runtime (< 18.0.0)');
+  if (corruptedCount > 0) issues.push(`${corruptedCount} corrupted client config file(s)`);
+  if (binaryExists && !handshakeOk) issues.push('JSON-RPC MCP handshake failed');
+  const detail = issues.length > 0 ? issues.join('; ') : 'diagnostic checks reported issues';
+  return `  ${ANSI.red}[ATTENTION]${ANSI.reset} Diagnostic issues detected: ${detail}. Review fixes above.\n`;
+}
+
+async function runDoctor(options = {}) {
+  const isJson = Boolean(options.json);
 
   // 1. Host Platform & Node.js Runtime
-  console.log(`  ${ANSI.bold}[1/4] Environment & Runtime:${ANSI.reset}`);
   const { osName, archName, binaryFilename, platform, arch } = getPlatformInfo();
   const nodeVer = process.version;
   const major = parseInt(nodeVer.replace('v', '').split('.')[0], 10);
-
-  console.log(`    • OS Platform & Arch   : ${ANSI.white}${platform} (${arch}) -> ${osName}-${archName}${ANSI.reset}`);
-  if (major >= 18) {
-    console.log(`    • Node.js Runtime      : ${ANSI.green}✔ ${nodeVer} (Supported >= 18.0.0)${ANSI.reset}`);
-  } else {
-    console.log(`    • Node.js Runtime      : ${ANSI.red}✖ ${nodeVer} (Requires >= 18.0.0)${ANSI.reset}`);
-  }
+  const nodeSupported = major >= 18;
 
   // 2. Binary Resolution
-  console.log(`\n  ${ANSI.bold}[2/4] Native MCP Binary Resolution:${ANSI.reset}`);
   const localDevBin = findLocalDevBinary();
+  let binarySource = 'release-cache';
   let activeBinPath = localDevBin;
 
   if (localDevBin) {
-    console.log(`    • Binary Source        : ${ANSI.cyan}Local Repository Binary${ANSI.reset}`);
-    console.log(`    • File Location        : ${ANSI.gray}${localDevBin}${ANSI.reset}`);
+    binarySource = 'local-repo';
   } else {
-    const cacheDir = `${os.homedir()}/.cybermes/bin`;
-    const cachedBin = `${cacheDir}/${binaryFilename}`;
-    console.log(`    • Binary Source        : ${ANSI.cyan}Release Cache (~/.cybermes/bin)${ANSI.reset}`);
-    console.log(`    • File Location        : ${ANSI.gray}${cachedBin}${ANSI.reset}`);
-    if (fs.existsSync(cachedBin)) {
-      activeBinPath = cachedBin;
-    }
+    const cachedBin = path.join(os.homedir(), '.cybermes', 'bin', binaryFilename);
+    activeBinPath = cachedBin;
   }
+  const binaryExists = Boolean(activeBinPath && fs.existsSync(activeBinPath));
 
   // 3. Live JSON-RPC MCP Handshake
-  console.log(`\n  ${ANSI.bold}[3/4] Live JSON-RPC MCP Protocol Handshake:${ANSI.reset}`);
-  if (activeBinPath && fs.existsSync(activeBinPath)) {
-    const handshake = await testJsonRpcHandshake(activeBinPath);
-    if (handshake.ok) {
-      console.log(`    • Handshake Test       : ${ANSI.green}✔ SUCCESS — Connected (${handshake.toolsCount} Tools Registered)${ANSI.reset}`);
-    } else {
-      console.log(`    • Handshake Test       : ${ANSI.yellow}⚠ Standalone binary ready, handshake notice: ${handshake.error}${ANSI.reset}`);
-    }
-  } else {
-    console.log(`    • Binary Status        : ${ANSI.yellow}○ Binary will be auto-downloaded on first run${ANSI.reset}`);
+  let handshake = { ok: false, toolsCount: 0, error: 'Binary not cached yet (auto-downloads on first run)' };
+  if (binaryExists) {
+    const res = await testJsonRpcHandshake(activeBinPath);
+    handshake = {
+      ok: Boolean(res.ok),
+      toolsCount: res.toolsCount || 0,
+      error: res.ok ? null : (res.error || 'Unknown handshake error'),
+    };
   }
 
-  // 4. Client Configurations Health
-  console.log(`\n  ${ANSI.bold}[4/4] AI Client Configurations Audit:${ANSI.reset}`);
+  // 4. Client Configurations Audit
   const clients = getClientDefinitions();
   let configuredCount = 0;
   let corruptedCount = 0;
+  const clientItems = [];
 
   for (const client of clients) {
     const existingPath = client.paths.find(p => fs.existsSync(p));
-    if (existingPath) {
-      const st = checkClientStatus(client, existingPath);
-      if (st.error) {
-        corruptedCount++;
-        console.log(`    • ${client.name.padEnd(24)}: ${ANSI.red}✖ JSON Syntax Error in ${existingPath}${ANSI.reset}`);
-      } else if (st.configured) {
-        configuredCount++;
-        console.log(`    • ${client.name.padEnd(24)}: ${ANSI.green}✔ Active & Configured${ANSI.reset}`);
-      }
+    if (!existingPath) continue;
+
+    let st;
+    try {
+      st = checkClientStatus(client, existingPath);
+    } catch (err) {
+      st = { installed: true, configured: false, path: existingPath, error: err.message };
+    }
+
+    if (st.error) {
+      corruptedCount++;
+      clientItems.push({ id: client.id, name: client.name, status: 'corrupt', path: existingPath, error: st.error });
+    } else if (st.configured) {
+      configuredCount++;
+      clientItems.push({ id: client.id, name: client.name, status: 'configured', path: existingPath, error: null });
+    }
+  }
+
+  const healthy = nodeSupported && corruptedCount === 0 && (!binaryExists || handshake.ok);
+
+  if (isJson) {
+    console.log(JSON.stringify({
+      version: VERSION,
+      platform,
+      arch,
+      target: `${osName}-${archName}`,
+      nodeVersion: nodeVer,
+      nodeSupported,
+      binary: {
+        source: binarySource,
+        path: activeBinPath,
+        exists: binaryExists,
+      },
+      handshake,
+      clients: {
+        configured: configuredCount,
+        corrupted: corruptedCount,
+        items: clientItems,
+      },
+      healthy,
+    }, null, 2));
+    return;
+  }
+
+  printBanner('System Diagnostic & JSON-RPC MCP Handshake Verification', options);
+
+  console.log(`  ${ANSI.bold}[1/4] Environment & Runtime:${ANSI.reset}`);
+  console.log(`    • OS Platform & Arch   : ${ANSI.white}${platform} (${arch}) -> ${osName}-${archName}${ANSI.reset}`);
+  if (nodeSupported) {
+    console.log(`    • Node.js Runtime      : ${ANSI.green}[OK] ${nodeVer} (Supported >= 18.0.0)${ANSI.reset}`);
+  } else {
+    console.log(`    • Node.js Runtime      : ${ANSI.red}[FAIL] ${nodeVer} (Requires >= 18.0.0)${ANSI.reset}`);
+    console.log(`      ${ANSI.dim}Fix: Upgrade Node.js to LTS >= 18 from https://nodejs.org/${ANSI.reset}`);
+  }
+
+  console.log(`\n  ${ANSI.bold}[2/4] Native MCP Binary Resolution:${ANSI.reset}`);
+  console.log(`    • Binary Source        : ${ANSI.cyan}${binarySource === 'local-repo' ? 'Local Repository Binary' : 'Release Cache (~/.cybermes/bin)'}${ANSI.reset}`);
+  console.log(`    • File Location        : ${ANSI.gray}${activeBinPath}${ANSI.reset}`);
+
+  console.log(`\n  ${ANSI.bold}[3/4] Live JSON-RPC MCP Protocol Handshake:${ANSI.reset}`);
+  if (binaryExists) {
+    if (handshake.ok) {
+      console.log(`    • Handshake Test       : ${ANSI.green}[OK] SUCCESS -- Connected (${handshake.toolsCount} Tools Registered)${ANSI.reset}`);
+    } else {
+      console.log(`    • Handshake Test       : ${ANSI.yellow}[WARN] Standalone binary ready, handshake notice: ${handshake.error}${ANSI.reset}`);
+      console.log(`      ${ANSI.dim}Fix: Run 'cybermes-mcp update --force' to refresh the native binary.${ANSI.reset}`);
+    }
+  } else {
+    console.log(`    • Binary Status        : ${ANSI.yellow}[INFO] Binary will be auto-downloaded on first run${ANSI.reset}`);
+    console.log(`      ${ANSI.dim}Pre-cache now: cybermes-mcp update --force${ANSI.reset}`);
+  }
+
+  console.log(`\n  ${ANSI.bold}[4/4] AI Client Configurations Audit:${ANSI.reset}`);
+  for (const item of clientItems) {
+    if (item.status === 'corrupt') {
+      console.log(`    • ${item.name.padEnd(24)}: ${ANSI.red}[FAIL] Syntax Error in ${item.path}${ANSI.reset}`);
+      console.log(`      ${ANSI.dim}Detail: ${item.error}${ANSI.reset}`);
+    } else if (item.status === 'configured') {
+      console.log(`    • ${item.name.padEnd(24)}: ${ANSI.green}[OK] Active & Configured${ANSI.reset}`);
     }
   }
 
@@ -159,14 +227,17 @@ async function runDoctor() {
   }
 
   printDivider(74);
-  if (corruptedCount > 0) {
-    console.log(`  ${ANSI.red}[ATTENTION]${ANSI.reset} Found ${corruptedCount} corrupted client config file(s). Please fix formatting.\n`);
-  } else {
-    console.log(`  ${ANSI.green}[STATUS HEALTHY]${ANSI.reset} Cybermes MCP diagnostic completed with 0 fatal errors.\n`);
-  }
+  console.log(formatDoctorVerdict({
+    healthy,
+    nodeSupported,
+    corruptedCount,
+    binaryExists,
+    handshakeOk: handshake.ok,
+  }));
 }
 
 module.exports = {
   runDoctor,
-  testJsonRpcHandshake
+  testJsonRpcHandshake,
+  formatDoctorVerdict,
 };

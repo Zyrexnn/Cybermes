@@ -195,7 +195,7 @@ function removeTomlCybermes(content) {
 }
 
 function injectClientConfig(client, filePath, isDryRun) {
-  const result = { client: client.name, path: filePath, status: 'unknown', details: '' };
+  const result = { client: client.name, path: filePath, status: 'unknown', backup: null, details: '' };
 
   if (client.type === 'json-mcpServers' || client.type === 'json-cline') {
     let json = safeReadJson(filePath);
@@ -220,6 +220,7 @@ function injectClientConfig(client, filePath, isDryRun) {
       const bak = createBackup(filePath);
       safeWriteJson(filePath, json, false);
       result.status = 'injected';
+      result.backup = bak || null;
       result.details = bak ? `Updated (backup: ${path.basename(bak)})` : 'Created new config';
     } else {
       result.status = 'dry-run';
@@ -251,6 +252,7 @@ function injectClientConfig(client, filePath, isDryRun) {
       const bak = createBackup(filePath);
       safeWriteJson(filePath, json, false);
       result.status = 'injected';
+      result.backup = bak || null;
       result.details = bak ? `Updated (backup: ${path.basename(bak)})` : 'Created new config';
     } else {
       result.status = 'dry-run';
@@ -298,6 +300,7 @@ function injectClientConfig(client, filePath, isDryRun) {
       const bak = createBackup(filePath);
       safeWriteJson(filePath, json, false);
       result.status = 'injected';
+      result.backup = bak || null;
       result.details = bak ? `Updated (backup: ${path.basename(bak)})` : 'Created new config';
     } else {
       result.status = 'dry-run';
@@ -335,6 +338,7 @@ function injectClientConfig(client, filePath, isDryRun) {
       const bak = createBackup(filePath);
       safeWriteJson(filePath, json, false);
       result.status = 'injected';
+      result.backup = bak || null;
       result.details = bak ? `Updated (backup: ${path.basename(bak)})` : 'Created new config';
     } else {
       result.status = 'dry-run';
@@ -366,6 +370,7 @@ function injectClientConfig(client, filePath, isDryRun) {
       const bak = createBackup(filePath);
       safeWriteJson(filePath, json, false);
       result.status = 'injected';
+      result.backup = bak || null;
       result.details = bak ? `Updated (backup: ${path.basename(bak)})` : 'Created new config';
     } else {
       result.status = 'dry-run';
@@ -416,6 +421,7 @@ function injectClientConfig(client, filePath, isDryRun) {
       const bak = createBackup(filePath);
       atomicWriteFile(filePath, newContent);
       result.status = 'injected';
+      result.backup = bak || null;
       result.details = bak ? `Updated (backup: ${path.basename(bak)})` : 'Created config with mcp_servers.cybermes';
     } else {
       result.status = 'dry-run';
@@ -458,6 +464,7 @@ function injectClientConfig(client, filePath, isDryRun) {
       const bak = createBackup(filePath);
       atomicWriteFile(filePath, newContent);
       result.status = 'injected';
+      result.backup = bak || null;
       result.details = bak ? `Updated (backup: ${path.basename(bak)})` : 'Created config with [mcp_servers.cybermes]';
     } else {
       result.status = 'dry-run';

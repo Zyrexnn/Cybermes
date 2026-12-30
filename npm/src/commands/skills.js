@@ -1,13 +1,13 @@
 /**
  * npm/src/commands/skills.js
- * Terminal search and viewer for Cybermes offensive security playbooks & SOPs.
+ * Terminal search and viewer for Cybermes offensive security playbooks & SOPs,
+ * with machine-readable --json output for AI agents.
  * 100% Zero external dependencies.
  */
 
 const fs = require('fs');
 const path = require('path');
 const { ANSI, printHeader, printDivider } = require('../utils/ui');
-const { VERSION } = require('../utils/binary');
 
 function findSkillsDir() {
   const candidates = [
@@ -60,11 +60,21 @@ function listSkills(query = '') {
   return results;
 }
 
-async function runSkills(args = []) {
-  const query = (args[0] || '').trim();
-  printHeader('CYBERMES MCP — SECURITY PLAYBOOKS & SKILLS', query ? `Search filter: "${query}"` : 'Listing all available offensive SOPs');
-
+async function runSkills(args = [], options = {}) {
+  const positional = (args || []).filter((a) => !a.startsWith('-'));
+  const query = (positional[0] || '').trim();
   const skills = listSkills(query);
+
+  if (options && options.json) {
+    console.log(JSON.stringify({
+      query,
+      total: skills.length,
+      skills,
+    }, null, 2));
+    return;
+  }
+
+  printHeader('CYBERMES MCP -- SECURITY PLAYBOOKS & SKILLS', query ? `Search filter: "${query}"` : 'Listing all available offensive SOPs', options);
 
   if (skills.length === 0) {
     console.log(`  ${ANSI.yellow}[INFO]${ANSI.reset} No skills found matching "${query}".\n`);

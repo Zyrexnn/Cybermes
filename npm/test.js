@@ -757,5 +757,381 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
   }
   console.log('  -> PASS: Full CLI E2E lifecycle verified in isolated HOME.');
 
-  console.log('\n[SUCCESS] All 21 cybermes-mcp test suites passed cleanly with 0 errors!\n');
+  // Test 22: Clean Shield + CYBERMES ASCII Banner Engine & Color Gating
+  console.log('[TEST 22/27] Testing Clean Shield + CYBERMES Banner Engine & Color Gating...');
+  const banner = require('./src/utils/banner');
+  const ui = require('./src/utils/ui');
+
+  // 1. Exact 34x20 pure 7-bit ASCII shield
+  assert.strictEqual(banner.SHIELD_ASCII.length, 20, 'Shield must have 20 lines');
+  for (const line of banner.SHIELD_ASCII) {
+    assert(/^[\x20-\x7E]*$/.test(line), 'Shield must be pure 7-bit printable ASCII');
+  }
+  assert(banner.SHIELD_ASCII[1].includes('_yyg@@  @@gy_'), 'Shield must match v3_chafa_ascii.txt verbatim');
+
+  // 2. Color gating (NO_COLOR, FORCE_COLOR, TERM=dumb, non-TTY)
+  assert.strictEqual(ui.supportsColor({ isTTY: true }, { NO_COLOR: '1' }), false);
+  assert.strictEqual(ui.supportsColor({ isTTY: true }, { TERM: 'dumb' }), false);
+  assert.strictEqual(ui.supportsColor({ isTTY: false }, {}), false);
+  assert.strictEqual(ui.supportsColor({ isTTY: false }, { FORCE_COLOR: '1' }), true);
+  assert.strictEqual(ui.supportsColor({ isTTY: true }, {}), true);
+
+  // 3. Banner mode resolution across all terminal sizes
+  assert.strictEqual(banner.resolveBannerMode({ json: true, isTTY: true, columns: 120, env: {} }), 'none');
+  assert.strictEqual(banner.resolveBannerMode({ noBanner: true, isTTY: true, columns: 120, env: {} }), 'none');
+  assert.strictEqual(banner.resolveBannerMode({ compact: true, isTTY: true, columns: 120, env: {} }), 'compact');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 30, env: {} }), 'compact');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 60, env: {} }), 'medium');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: false, columns: 120, env: {} }), 'compact');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 100, env: {} }), 'full');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 100, env: { CI: '1' } }), 'compact');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: true, columns: 100, env: { CYBERMES_NO_BANNER: '1' } }), 'none');
+  assert.strictEqual(banner.resolveBannerMode({ isTTY: false, columns: 60, env: { FORCE_BANNER: '1' } }), 'full');
+  assert.strictEqual(banner.resolveBannerMode({ compact: true, isTTY: false, columns: 60, env: { FORCE_BANNER: '1' } }), 'compact');
+  assert.strictEqual(banner.resolveBannerMode({ json: true, isTTY: true, columns: 120, env: { FORCE_BANNER: '1' } }), 'none');
+
+  // 4. Clean wide banner: shield + CYBERMES wordmark, ZERO clutter, fits columns
+  const full = banner.renderFullBanner({
+    version: '3.6.0',
+    subtitle: 'Universal AI Client Auto-Injector',
+    columns: 80,
+    color: false,
+  });
+  assert(!/\x1b\[/.test(full), 'color: false must emit zero ANSI escapes');
+  assert(full.includes('_yyg@@  @@gy_'), 'Full banner must include shield art');
+  assert(full.includes('██████╗'), 'Wide banner must include CYBERMES wordmark');
+  assert(full.includes('Autonomous Offensive Security MCP Server'), 'Full banner must include core identity string');
+  for (const clutter of ['[recon]', '[skills]', '[validation]', '[reporting]', '<smart_pipe>', 'NATIVE GO CORE', 'CLIENT MATRIX', 'Authorized offensive']) {
+    assert(!full.includes(clutter), `Clean banner must NOT include clutter: ${clutter}`);
+  }
+  for (const line of full.split('\n')) {
+    assert(ui.stripAnsi(line).length <= 80, `Wide banner line too wide (${ui.stripAnsi(line).length}): ${line}`);
+  }
+
+  // 5. Responsive medium banner fits 40-col and 60-col terminals with zero wrap
+  for (const cols of [40, 50, 60]) {
+    const med = banner.renderMediumBanner({
+      version: '3.6.0',
+      subtitle: 'Client Discovery & Configuration Matrix',
+      columns: cols,
+      color: false,
+    });
+    assert(med.includes('_yyg@@  @@gy_'), `Medium banner (${cols}) must include shield art`);
+    assert(med.includes('▄▀▀ █▄█'), `Medium banner (${cols}) must include slim CYBERMES wordmark`);
+    for (const line of med.split('\n')) {
+      assert(ui.stripAnsi(line).length <= cols, `Medium banner line (${ui.stripAnsi(line).length}) exceeded ${cols} cols: ${line}`);
+    }
+  }
+
+  // 6. Compact banner fits narrow terminals (e.g. 24, 32, 80 cols)
+  for (const cols of [24, 32, 80]) {
+    const compact = banner.renderCompactBanner({
+      version: '3.6.0',
+      subtitle: 'System Diagnostic',
+      columns: cols,
+      color: false,
+    });
+    assert(compact.split('\n').length <= 3, 'Compact banner must be <= 3 lines');
+    for (const line of compact.split('\n')) {
+      assert(ui.stripAnsi(line).length <= cols, `Compact banner line (${ui.stripAnsi(line).length}) exceeded ${cols} cols: ${line}`);
+    }
+  }
+
+  // 7. Corrupted client config in collectClientTelemetry never throws
+  const badTel = banner.collectClientTelemetry({
+    clients: [{ id: 'broken', name: 'Broken IDE', paths: ['/fake/broken.json'] }],
+    existsFn: () => true,
+    checkStatusFn: () => ({ installed: true, configured: false, error: 'Unexpected token' }),
+  });
+  assert.strictEqual(badTel.corrupted, 1);
+  assert.strictEqual(badTel.detected, 1);
+  assert.strictEqual(badTel.configured, 0);
+  console.log('  -> PASS: Clean shield + CYBERMES banner engine and responsive sizing verified.');
+
+  // Test 23: Global UX Flag Parsing & Public API Banner Exports
+  console.log('[TEST 23/23] Testing Global UX Flags (--no-banner, --compact, --json, --yes) & Public Exports...');
+  assert.strictEqual(typeof api.renderFullBanner, 'function');
+  assert.strictEqual(typeof api.renderCompactBanner, 'function');
+  assert.strictEqual(typeof api.resolveBannerMode, 'function');
+  assert.strictEqual(typeof api.supportsColor, 'function');
+
+  // --no-banner suppresses banner in help output
+  const noBannerHelp = spawnSync(process.execPath, [SCRIPT_PATH, 'help', '--no-banner'], { encoding: 'utf8' });
+  assert.strictEqual(noBannerHelp.status, 0);
+  assert(!noBannerHelp.stdout.includes('██████╗'), '--no-banner must suppress wide wordmark');
+  assert(!noBannerHelp.stdout.includes('▄▀▀ █▄█'), '--no-banner must suppress slim wordmark');
+  assert(!noBannerHelp.stdout.includes('CYBERMES MCP v'), '--no-banner must suppress compact banner');
+  assert(noBannerHelp.stdout.includes('USAGE:'), 'Help body must still render with --no-banner');
+  console.log('  -> PASS: Global UX flags and public exports verified.');
+
+  // Test 24: Guided 3-Step Install/Uninstall UX & --json Contracts
+  console.log('[TEST 24/24] Testing 3-Step Install/Uninstall UX & --json Contracts...');
+  // 1. Install --json returns valid structured JSON with zero ANSI
+  const instJsonRes = spawnSync(
+    process.execPath,
+    [SCRIPT_PATH, 'install', '--gemini', '--global', '--force', '--dry-run', '--json'],
+    { encoding: 'utf8' }
+  );
+  assert.strictEqual(instJsonRes.status, 0, instJsonRes.stderr);
+  assert(!/\x1b\[/.test(instJsonRes.stdout), 'install --json must contain zero ANSI');
+  const instData = JSON.parse(instJsonRes.stdout);
+  assert.strictEqual(instData.dryRun, true);
+  assert.strictEqual(instData.mode, 'global');
+  assert.strictEqual(instData.summary.injected, 1);
+  assert.strictEqual(instData.results[0].id, 'gemini');
+  assert(Array.isArray(instData.nextSteps) && instData.nextSteps.length > 0);
+
+  // 2. Uninstall --json returns valid structured JSON
+  const uninstJsonRes = spawnSync(
+    process.execPath,
+    [SCRIPT_PATH, 'uninstall', '--all', '--dry-run', '--json'],
+    { encoding: 'utf8' }
+  );
+  assert.strictEqual(uninstJsonRes.status, 0, uninstJsonRes.stderr);
+  assert(!/\x1b\[/.test(uninstJsonRes.stdout), 'uninstall --json must contain zero ANSI');
+  const uninstData = JSON.parse(uninstJsonRes.stdout);
+  assert.strictEqual(uninstData.dryRun, true);
+  assert(typeof uninstData.summary.removed === 'number');
+  assert(Array.isArray(uninstData.results));
+
+  // 3. Human install flow displays numbered step headers [1/3], [2/3], [3/3] and does not hang on non-TTY
+  const instHumanRes = spawnSync(
+    process.execPath,
+    [SCRIPT_PATH, 'install', '--gemini', '--global', '--force', '--dry-run'],
+    { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 5000 }
+  );
+  assert.strictEqual(instHumanRes.status, 0);
+  assert(instHumanRes.stdout.includes('[1/3]'), 'Install must show step [1/3]');
+  assert(instHumanRes.stdout.includes('[2/3]'), 'Install must show step [2/3]');
+  assert(instHumanRes.stdout.includes('[3/3]'), 'Install must show step [3/3]');
+
+  // 4. Non-TTY install without explicit flags prints explicit [NON-INTERACTIVE] notice and exits cleanly
+  const nonTtyInstallHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cybermes-nontty-inst-'));
+  try {
+    const nonTtyInst = spawnSync(
+      process.execPath,
+      [SCRIPT_PATH, 'install', '--dry-run'],
+      { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 5000, env: makeIsolatedEnv(nonTtyInstallHome) }
+    );
+    assert.strictEqual(nonTtyInst.status, 0, nonTtyInst.stderr);
+    assert(nonTtyInst.stdout.includes('[NON-INTERACTIVE]'), 'Non-TTY install without flags must display [NON-INTERACTIVE] notice');
+  } finally {
+    try { fs.rmSync(nonTtyInstallHome, { recursive: true, force: true }); } catch (_) {}
+  }
+  console.log('  -> PASS: 3-Step Install/Uninstall UX and --json contracts verified.');
+
+  // Test 25: --json Contracts & Corrupted Config Resilience (status, doctor, tools, skills, config)
+  console.log('[TEST 25/25] Testing --json Contracts & Corrupted Config Resilience...');
+  const stTmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cybermes-st-json-'));
+  try {
+    const stEnv = makeIsolatedEnv(stTmpHome);
+    const corruptGemini = path.join(stTmpHome, '.gemini', 'config', 'mcp_config.json');
+    fs.mkdirSync(path.dirname(corruptGemini), { recursive: true });
+    fs.writeFileSync(corruptGemini, '{ broken json', 'utf8');
+
+    // 1. status --json (including corrupted config resilience)
+    const stJsonRes = spawnSync(process.execPath, [SCRIPT_PATH, 'status', '--json'], { encoding: 'utf8', env: stEnv });
+    assert.strictEqual(stJsonRes.status, 0, stJsonRes.stderr);
+    assert(!/\x1b\[/.test(stJsonRes.stdout), 'status --json must have zero ANSI');
+    const stJson = JSON.parse(stJsonRes.stdout);
+    assert.strictEqual(stJson.summary.supported, 15);
+    assert.strictEqual(stJson.summary.corrupted, 1);
+    const gemRow = stJson.clients.find(c => c.id === 'gemini');
+    assert.strictEqual(gemRow.status, 'corrupt');
+
+    // 2. doctor --json on same corrupted home
+    const docJsonRes = spawnSync(process.execPath, [SCRIPT_PATH, 'doctor', '--json'], { encoding: 'utf8', env: stEnv });
+    assert.strictEqual(docJsonRes.status, 0, docJsonRes.stderr);
+    assert(!/\x1b\[/.test(docJsonRes.stdout), 'doctor --json must have zero ANSI');
+    const docJson = JSON.parse(docJsonRes.stdout);
+    assert.strictEqual(docJson.healthy, false);
+    assert.strictEqual(docJson.clients.corrupted, 1);
+    assert(typeof docJson.nodeSupported === 'boolean');
+
+    // 3. config list --json
+    const cfgJsonRes = spawnSync(process.execPath, [SCRIPT_PATH, 'config', 'list', '--json'], { encoding: 'utf8', env: stEnv });
+    assert.strictEqual(cfgJsonRes.status, 0, cfgJsonRes.stderr);
+    const cfgJson = JSON.parse(cfgJsonRes.stdout);
+    assert(typeof cfgJson.rateLimit !== 'undefined', 'config list --json must include rateLimit');
+  } finally {
+    try { fs.rmSync(stTmpHome, { recursive: true, force: true }); } catch (_) {}
+  }
+
+  // 4. tools --json
+  const toolsJsonRes = spawnSync(process.execPath, [SCRIPT_PATH, 'tools', '--json'], { encoding: 'utf8' });
+  assert.strictEqual(toolsJsonRes.status, 0);
+  const toolsJson = JSON.parse(toolsJsonRes.stdout);
+  assert.strictEqual(toolsJson.totalTools, 43);
+  assert(Array.isArray(toolsJson.tools) && toolsJson.tools.length === 43);
+  assert(Array.isArray(toolsJson.resources) && toolsJson.resources.length >= 5);
+  assert(Array.isArray(toolsJson.prompts) && toolsJson.prompts.length >= 6);
+
+  // 5. skills --json
+  const skillsJsonRes = spawnSync(process.execPath, [SCRIPT_PATH, 'skills', 'jwt', '--json'], { encoding: 'utf8' });
+  assert.strictEqual(skillsJsonRes.status, 0);
+  const skillsJson = JSON.parse(skillsJsonRes.stdout);
+  assert.strictEqual(skillsJson.query, 'jwt');
+  assert(Array.isArray(skillsJson.skills));
+  console.log('  -> PASS: All command --json contracts and corrupted-config resilience verified.');
+
+  // Test 26: Help Overhaul, AI-Agent Quickstart & help --json Schema
+  console.log('[TEST 26/26] Testing Help Overhaul, AI-Agent Quickstart & help --json Schema...');
+  const helpJsonRes = spawnSync(process.execPath, [SCRIPT_PATH, 'help', '--json'], { encoding: 'utf8' });
+  assert.strictEqual(helpJsonRes.status, 0, helpJsonRes.stderr);
+  assert(!/\x1b\[/.test(helpJsonRes.stdout), 'help --json must contain zero ANSI');
+  const helpJson = JSON.parse(helpJsonRes.stdout);
+  assert.strictEqual(helpJson.name, 'cybermes-mcp');
+  assert(Array.isArray(helpJson.commands) && helpJson.commands.length >= 9);
+  assert(Array.isArray(helpJson.agentQuickstart) && helpJson.agentQuickstart.length >= 3);
+
+  const helpTextRes = spawnSync(process.execPath, [SCRIPT_PATH, 'help'], { encoding: 'utf8' });
+  assert.strictEqual(helpTextRes.status, 0);
+  assert(helpTextRes.stdout.includes('AI AGENT / NON-INTERACTIVE SETUP'), 'Help must document AI agent setup flow');
+  assert(helpTextRes.stdout.includes('--json'), 'Help must document --json flag');
+  assert(helpTextRes.stdout.includes('--compact'), 'Help must document --compact flag');
+  assert(helpTextRes.stdout.includes('--no-banner'), 'Help must document --no-banner flag');
+
+  // NO_COLOR=1 must strip ANSI escape codes even when FORCE_COLOR=1 and TERM=xterm-256color
+  const forceColorEnv = { ...process.env, FORCE_COLOR: '1', TERM: 'xterm-256color' };
+  delete forceColorEnv.NO_COLOR;
+  const coloredHelp = spawnSync(process.execPath, [SCRIPT_PATH, 'help'], { encoding: 'utf8', env: forceColorEnv });
+  assert.strictEqual(coloredHelp.status, 0);
+  assert(/\x1b\[/.test(coloredHelp.stdout), 'Control check: FORCE_COLOR=1 without NO_COLOR must emit ANSI escapes');
+
+  const noColorEnv = { ...process.env, NO_COLOR: '1', FORCE_COLOR: '1', TERM: 'xterm-256color' };
+  for (const cmdArgs of [
+    ['help'],
+    ['status'],
+    ['tools'],
+    ['doctor'],
+    ['skills', 'jwt'],
+    ['install', '--gemini', '--global', '--force', '--dry-run'],
+    ['uninstall', '--all', '--dry-run'],
+  ]) {
+    const res = spawnSync(process.execPath, [SCRIPT_PATH, ...cmdArgs], { encoding: 'utf8', env: noColorEnv });
+    assert.strictEqual(res.status, 0, `Command ${cmdArgs.join(' ')} failed under NO_COLOR=1`);
+    assert(!/\x1b\[/.test(res.stdout), `Command ${cmdArgs.join(' ')} leaked ANSI escapes under NO_COLOR=1`);
+  }
+
+  // serve.js must stay 100% pure stdio JSON-RPC (no banner/ui stdout imports)
+  const serveSrc = fs.readFileSync(path.join(__dirname, 'src', 'commands', 'serve.js'), 'utf8');
+  assert(!serveSrc.includes('printBanner') && !serveSrc.includes('console.log'), 'serve.js must never emit banner or console.log to stdout');
+  console.log('  -> PASS: Help overhaul, AI-agent quickstart, NO_COLOR hygiene, and serve purity verified.');
+
+  // Test 27: Final Review Hardening (Fail-Closed Uninstall, update --json, backup/skipped invariants, leading flags, CYBERMES_NO_BANNER, config get error, doctor parity)
+  console.log('[TEST 27/27] Testing Final Review Hardening & Edge-Case Contracts...');
+  const revHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cybermes-rev-hardening-'));
+  try {
+    const revEnv = makeIsolatedEnv(revHome);
+    const gemCfg = path.join(revHome, '.gemini', 'config', 'mcp_config.json');
+    fs.mkdirSync(path.dirname(gemCfg), { recursive: true });
+    fs.writeFileSync(gemCfg, JSON.stringify({ mcpServers: { cybermes: { command: 'cybermes-mcp', args: [] }, keep: { command: 'foo' } } }, null, 2));
+
+    // 1. Critical #1: Non-TTY uninstall without --all or client flag MUST refuse and NOT touch config
+    const unsafeUninst = spawnSync(process.execPath, [SCRIPT_PATH, 'uninstall'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      env: revEnv,
+    });
+    assert.notStrictEqual(unsafeUninst.status, 0, 'Non-TTY uninstall without --all or client flag must exit non-zero');
+    assert(JSON.parse(fs.readFileSync(gemCfg, 'utf8')).mcpServers.cybermes, 'Non-TTY uninstall without scope must NOT remove cybermes');
+
+    const unsafeUninstJson = spawnSync(process.execPath, [SCRIPT_PATH, 'uninstall', '--json'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      env: revEnv,
+    });
+    assert.notStrictEqual(unsafeUninstJson.status, 0, 'uninstall --json without scope must exit non-zero');
+    const unsafeErr = JSON.parse(unsafeUninstJson.stdout);
+    assert(typeof unsafeErr.error === 'string' && unsafeErr.error.length > 0, 'uninstall --json without scope must return JSON error');
+
+    // 2. Important #2: update --dry-run --json returns valid JSON (no prose/ANSI)
+    const updJsonRes = spawnSync(process.execPath, [SCRIPT_PATH, 'update', '--dry-run', '--json'], {
+      encoding: 'utf8',
+      env: revEnv,
+    });
+    assert(!/\x1b\[/.test(updJsonRes.stdout), 'update --dry-run --json must emit zero ANSI');
+    const updJson = JSON.parse(updJsonRes.stdout);
+    assert.strictEqual(updJson.dryRun, true);
+    assert(typeof updJson.version === 'string');
+
+    // 3. Important #3: install --json populates backup path and keeps results/summary counts consistent
+    fs.writeFileSync(gemCfg, JSON.stringify({ mcpServers: { keep: { command: 'foo' } } }, null, 2));
+    const instBakRes = spawnSync(process.execPath, [SCRIPT_PATH, 'install', '--gemini', '--global', '--json'], {
+      encoding: 'utf8',
+      env: revEnv,
+    });
+    assert.strictEqual(instBakRes.status, 0, instBakRes.stderr);
+    const instBakJson = JSON.parse(instBakRes.stdout);
+    assert.strictEqual(instBakJson.results.length, 1);
+    assert(typeof instBakJson.results[0].backup === 'string' && instBakJson.results[0].backup.includes('.bak-'), 'install --json must populate backup path when updating existing config');
+
+    const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cybermes-empty-home-'));
+    try {
+      const emptyAllRes = spawnSync(process.execPath, [SCRIPT_PATH, 'install', '--all', '--npx', '--dry-run', '--json'], {
+        cwd: emptyHome,
+        encoding: 'utf8',
+        env: makeIsolatedEnv(emptyHome),
+      });
+      assert.strictEqual(emptyAllRes.status, 0, emptyAllRes.stderr);
+      const emptyAllJson = JSON.parse(emptyAllRes.stdout);
+      assert.strictEqual(emptyAllJson.summary.skipped, 0, 'Undetected clients under --all must count as notDetected, not skipped');
+      assert.strictEqual(emptyAllJson.summary.notDetected, 15);
+      assert.strictEqual(emptyAllJson.results.length, emptyAllJson.summary.injected + emptyAllJson.summary.ready + emptyAllJson.summary.skipped + emptyAllJson.summary.errors);
+    } finally {
+      try { fs.rmSync(emptyHome, { recursive: true, force: true }); } catch (_) {}
+    }
+
+    // 4. Important #4: doctor human summary reflects handshake failure and avoids awkward 0-corrupted text
+    const doctorMod = require('./src/commands/doctor');
+    const handshakeFailMsg = doctorMod.formatDoctorVerdict({ healthy: false, nodeSupported: true, corruptedCount: 0, binaryExists: true, handshakeOk: false });
+    assert(handshakeFailMsg.includes('ATTENTION') && !handshakeFailMsg.includes('STATUS HEALTHY'), 'Doctor human verdict must report ATTENTION when handshake fails');
+    const badNodeMsg = doctorMod.formatDoctorVerdict({ healthy: false, nodeSupported: false, corruptedCount: 0, binaryExists: false, handshakeOk: false });
+    assert(!badNodeMsg.includes('0 corrupted'), 'Doctor human verdict must not say 0 corrupted when only Node version failed');
+
+    // 5. Important #5 & #11: corrupt JSON in uninstall & install error messaging
+    fs.writeFileSync(gemCfg, '{ broken json', 'utf8');
+    const corruptUninst = spawnSync(process.execPath, [SCRIPT_PATH, 'uninstall', '--all', '--dry-run', '--json'], {
+      encoding: 'utf8',
+      env: revEnv,
+    });
+    assert.strictEqual(corruptUninst.status, 0, corruptUninst.stderr);
+    assert(JSON.parse(corruptUninst.stdout).results);
+
+    const corruptInst = spawnSync(process.execPath, [SCRIPT_PATH, 'install', '--gemini', '--global', '--dry-run'], {
+      encoding: 'utf8',
+      env: revEnv,
+    });
+    assert(corruptInst.stdout.includes('ERROR'), 'Corrupt client config install must display ERROR');
+    assert(!corruptInst.stdout.includes('No installed AI client configurations detected'), 'Corrupt client config must not claim no clients detected');
+
+    // 6. Important #6: config get <key> --json on corrupt ~/.cybermes/config.json returns error object
+    const corruptGlobalCfg = path.join(revHome, '.cybermes', 'config.json');
+    fs.mkdirSync(path.dirname(corruptGlobalCfg), { recursive: true });
+    fs.writeFileSync(corruptGlobalCfg, '{ invalid json', 'utf8');
+    const cfgGetBad = spawnSync(process.execPath, [SCRIPT_PATH, 'config', 'get', 'rateLimit', '--json'], {
+      encoding: 'utf8',
+      env: revEnv,
+    });
+    const cfgGetBadJson = JSON.parse(cfgGetBad.stdout);
+    assert(typeof cfgGetBadJson.error === 'string' && cfgGetBadJson.error.length > 0, 'config get --json on corrupt config must return error');
+
+    // 7. Important #7: CYBERMES_NO_BANNER=1 suppresses both printBanner and printHeader
+    const noBannerEnv = { ...revEnv, CYBERMES_NO_BANNER: '1' };
+    const nbHelp = spawnSync(process.execPath, [SCRIPT_PATH, 'help'], { encoding: 'utf8', env: noBannerEnv });
+    assert(!nbHelp.stdout.includes('CYBERMES MCP v'), 'CYBERMES_NO_BANNER=1 must suppress banner completely');
+    const nbTools = spawnSync(process.execPath, [SCRIPT_PATH, 'tools'], { encoding: 'utf8', env: noBannerEnv });
+    assert(!nbTools.stdout.includes('╭─'), 'CYBERMES_NO_BANNER=1 must suppress box headers');
+
+    // 8. Important #10: Leading UX flags before subcommand route to subcommand, not serve
+    const leadingJsonStatus = spawnSync(process.execPath, [SCRIPT_PATH, '--json', 'status'], { encoding: 'utf8', env: revEnv });
+    assert.strictEqual(leadingJsonStatus.status, 0, leadingJsonStatus.stderr);
+    const leadingParsed = JSON.parse(leadingJsonStatus.stdout);
+    assert.strictEqual(leadingParsed.summary.supported, 15, '--json status must route to status command');
+  } finally {
+    try { fs.rmSync(revHome, { recursive: true, force: true }); } catch (_) {}
+  }
+  console.log('  -> PASS: Final review hardening & edge-case contracts verified.');
+
+  console.log('\n[SUCCESS] All 27 cybermes-mcp test suites passed cleanly with 0 errors!\n');
 })();
