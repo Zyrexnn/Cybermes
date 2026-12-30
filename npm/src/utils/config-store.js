@@ -4,9 +4,11 @@
  * 100% Zero external dependencies.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { DEFAULT_AUTO_APPROVE } = require('../adapters/clients');
 
 function getConfigDir() {
   return path.join(os.homedir(), '.cybermes');
@@ -24,17 +26,7 @@ function loadConfig() {
       workspace: '',
       binaryMode: 'auto', // 'auto', 'local', 'release'
       rateLimit: 10,
-      autoApprove: [
-        'cybermes_search_knowledge',
-        'cybermes_list_skills',
-        'cybermes_get_skill',
-        'cybermes_scan_secrets',
-        'cybermes_validate_scope',
-        'cybermes_subdomain_discovery',
-        'cybermes_fuzz_endpoints',
-        'cybermes_filter_stream',
-        'cybermes_generate_pdf'
-      ],
+      autoApprove: [...DEFAULT_AUTO_APPROVE],
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
@@ -56,7 +48,25 @@ function saveConfig(config) {
     fs.mkdirSync(dir, { recursive: true });
   }
   config.updatedAt = new Date().toISOString();
-  fs.writeFileSync(getConfigPath(), JSON.stringify(config, null, 2) + '\n', 'utf8');
+  const targetPath = getConfigPath();
+  let existingMode = null;
+  if (fs.existsSync(targetPath)) {
+    try { existingMode = fs.statSync(targetPath).mode & 0o777; } catch (_) {}
+  }
+  const tmpPath = path.join(dir, `.config.json.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`);
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(config, null, 2) + '\n', {
+      encoding: 'utf8',
+      mode: existingMode !== null ? existingMode : undefined,
+    });
+    if (existingMode !== null && process.platform !== 'win32') {
+      fs.chmodSync(tmpPath, existingMode);
+    }
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch (_) {}
+    throw err;
+  }
   return true;
 }
 
