@@ -80,29 +80,57 @@ def validate_skills(skills_dir: Path) -> int:
     invalid_frontmatter: list[tuple[str, str]] = []
 
     for entry in sorted(skills_dir.iterdir()):
-        if entry.is_dir() and not entry.name.startswith("."):
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+
+        skill_file = entry / "SKILL.md"
+        if not skill_file.exists():
+            # Category directory (e.g. skills/security/, skills/general/) containing nested skills
+            nested = sorted(
+                child for child in entry.iterdir()
+                if child.is_dir() and not child.name.startswith(".") and (child / "SKILL.md").exists()
+            )
+            if nested:
+                for child in nested:
+                    total += 1
+                    rel_name = f"{entry.name}/{child.name}"
+                    nested_file = child / "SKILL.md"
+                    content = nested_file.read_text(encoding="utf-8", errors="ignore").lstrip("\ufeff")
+                    if not content.strip():
+                        missing_skill_md.append(rel_name)
+                        continue
+                    frontmatter_text, extract_err = extract_frontmatter(content)
+                    if extract_err is not None or frontmatter_text is None:
+                        invalid_frontmatter.append((rel_name, extract_err or "Invalid frontmatter structure"))
+                        continue
+                    is_valid, val_err = validate_frontmatter_data(frontmatter_text)
+                    if not is_valid:
+                        invalid_frontmatter.append((rel_name, val_err or "Invalid schema"))
+                        continue
+                    valid += 1
+                continue
+
             total += 1
-            skill_file = entry / "SKILL.md"
-            if not skill_file.exists():
-                missing_skill_md.append(entry.name)
-                continue
+            missing_skill_md.append(entry.name)
+            continue
 
-            content = skill_file.read_text(encoding="utf-8", errors="ignore").lstrip("\ufeff")
-            if not content.strip():
-                missing_skill_md.append(entry.name)
-                continue
+        total += 1
+        content = skill_file.read_text(encoding="utf-8", errors="ignore").lstrip("\ufeff")
+        if not content.strip():
+            missing_skill_md.append(entry.name)
+            continue
 
-            frontmatter_text, extract_err = extract_frontmatter(content)
-            if extract_err is not None or frontmatter_text is None:
-                invalid_frontmatter.append((entry.name, extract_err or "Invalid frontmatter structure"))
-                continue
+        frontmatter_text, extract_err = extract_frontmatter(content)
+        if extract_err is not None or frontmatter_text is None:
+            invalid_frontmatter.append((entry.name, extract_err or "Invalid frontmatter structure"))
+            continue
 
-            is_valid, val_err = validate_frontmatter_data(frontmatter_text)
-            if not is_valid:
-                invalid_frontmatter.append((entry.name, val_err or "Invalid schema"))
-                continue
+        is_valid, val_err = validate_frontmatter_data(frontmatter_text)
+        if not is_valid:
+            invalid_frontmatter.append((entry.name, val_err or "Invalid schema"))
+            continue
 
-            valid += 1
+        valid += 1
 
     print("=" * 60)
     print("  Cybermes Skill Integrity Audit")
