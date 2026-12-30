@@ -5,6 +5,7 @@
  * 100% Zero external dependencies.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -13,9 +14,45 @@ function createBackup(filePath) {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const backupPath = `${filePath}.bak-${timestamp}`;
     fs.copyFileSync(filePath, backupPath);
+    if (process.platform !== 'win32') {
+      try {
+        const mode = fs.statSync(filePath).mode & 0o777;
+        fs.chmodSync(backupPath, mode);
+      } catch (_) {}
+    }
     return backupPath;
   }
   return null;
+}
+
+function atomicWriteFile(filePath, content) {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  let existingMode = null;
+  if (fs.existsSync(filePath)) {
+    try {
+      existingMode = fs.statSync(filePath).mode & 0o777;
+    } catch (_) {}
+  }
+  const rand = crypto.randomBytes(6).toString('hex');
+  const tempPath = path.join(dir, `.${path.basename(filePath)}.tmp.${process.pid}.${rand}`);
+  try {
+    fs.writeFileSync(tempPath, content, {
+      encoding: 'utf8',
+      mode: existingMode !== null ? existingMode : undefined,
+    });
+    if (existingMode !== null && process.platform !== 'win32') {
+      fs.chmodSync(tempPath, existingMode);
+    }
+    fs.renameSync(tempPath, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+    } catch (_) {}
+    throw err;
+  }
 }
 
 function safeReadJson(filePath) {
@@ -38,12 +75,123 @@ function safeReadJson(filePath) {
 
 function safeWriteJson(filePath, data, isDryRun) {
   if (isDryRun) return true;
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  atomicWriteFile(filePath, JSON.stringify(data, null, 2) + '\n');
   return true;
+}
+
+function getIndentWidth(line) {
+  const m = line.match(/^([ \t]*)/);
+  return m ? m[1].length : 0;
+}
+
+function findYamlMcpServersSection(lines) {
+  for (let i = 0; i < lines.length; i++) {
+    if (/^mcp_servers:\s*(?:\{\s*\}|\[\s*\])?\s*(?:#.*)?$/.test(lines[i])) {
+      let end = lines.length;
+      for (let j = i + 1; j < lines.length; j++) {
+        const line = lines[j];
+        if (!line.trim() || /^\s*#/.test(line)) continue;
+        if (getIndentWidth(line) === 0) {
+          end = j;
+          break;
+        }
+      }
+      return { headerIdx: i, endIdx: end };
+    }
+  }
+  return null;
+}
+
+function findYamlCybermesRange(lines) {
+  const section = findYamlMcpServersSection(lines);
+  if (!section) return null;
+
+  for (let i = section.headerIdx + 1; i < section.endIdx; i++) {
+    const m = lines[i].match(/^([ \t]+)cybermes:\s*(?:#.*)?$/);
+    if (!m) continue;
+    const keyIndent = m[1].length;
+    let end = section.endIdx;
+    for (let j = i + 1; j < section.endIdx; j++) {
+      const line = lines[j];
+      if (!line.trim() || /^\s*#/.test(line)) continue;
+      if (getIndentWidth(line) <= keyIndent) {
+        end = j;
+        break;
+      }
+    }
+    while (end > i + 1 && !lines[end - 1].trim()) {
+      end--;
+    }
+    return { start: i, end, indent: m[1] };
+  }
+  return null;
+}
+
+function buildYamlCybermesLines(definition, indent = '  ') {
+  const cmdStr = JSON.stringify(definition.command);
+  const argsStr = JSON.stringify(definition.args);
+  return [
+    `${indent}cybermes:`,
+    `${indent}  command: ${cmdStr}`,
+    `${indent}  args: ${argsStr}`,
+  ];
+}
+
+function findTomlCybermesRange(lines) {
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*\[mcp_servers\.cybermes\]\s*(?:#.*)?$/.test(lines[i])) {
+      let end = lines.length;
+      for (let j = i + 1; j < lines.length; j++) {
+        if (/^\s*\[/.test(lines[j])) {
+          end = j;
+          break;
+        }
+      }
+      while (end > i + 1 && !lines[end - 1].trim()) {
+        end--;
+      }
+      return { start: i, end };
+    }
+  }
+  return null;
+}
+
+function buildTomlCybermesLines(definition) {
+  const cmdStr = JSON.stringify(definition.command);
+  const argsArr = definition.args.map(a => JSON.stringify(a)).join(', ');
+  return [
+    '[mcp_servers.cybermes]',
+    `command = ${cmdStr}`,
+    `args = [${argsArr}]`,
+  ];
+}
+
+function removeTomlCybermes(content) {
+  const lines = content.split(/\r?\n/);
+  const kept = [];
+  let skipping = false;
+  let removedAny = false;
+
+  for (const line of lines) {
+    if (/^\s*\[mcp_servers\.cybermes(?:\.[^\]]+)?\]\s*(?:#.*)?$/.test(line)) {
+      skipping = true;
+      removedAny = true;
+      continue;
+    }
+    if (skipping && /^\s*\[/.test(line)) {
+      skipping = false;
+    }
+    if (!skipping) {
+      kept.push(line);
+    }
+  }
+
+  if (!removedAny) {
+    return { removed: false, content };
+  }
+
+  const collapsed = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return { removed: true, content: collapsed ? `${collapsed}\n` : '' };
 }
 
 function injectClientConfig(client, filePath, isDryRun) {
@@ -76,6 +224,37 @@ function injectClientConfig(client, filePath, isDryRun) {
     } else {
       result.status = 'dry-run';
       result.details = 'Would inject mcpServers.cybermes';
+    }
+    return result;
+  }
+
+  if (client.type === 'json-vscode-servers') {
+    let json = safeReadJson(filePath);
+    if (json && json._parseError) {
+      result.status = 'error';
+      result.details = `Invalid JSON syntax: ${json._parseError}`;
+      return result;
+    }
+    if (!json) json = {};
+
+    json.servers = json.servers || {};
+    const existing = json.servers.cybermes;
+    if (existing && JSON.stringify(existing) === JSON.stringify(client.definition)) {
+      result.status = 'unchanged';
+      result.details = 'Already up-to-date';
+      return result;
+    }
+
+    json.servers.cybermes = client.definition;
+
+    if (!isDryRun) {
+      const bak = createBackup(filePath);
+      safeWriteJson(filePath, json, false);
+      result.status = 'injected';
+      result.details = bak ? `Updated (backup: ${path.basename(bak)})` : 'Created new config';
+    } else {
+      result.status = 'dry-run';
+      result.details = 'Would inject servers.cybermes';
     }
     return result;
   }
@@ -200,48 +379,42 @@ function injectClientConfig(client, filePath, isDryRun) {
     if (fs.existsSync(filePath)) {
       existingContent = fs.readFileSync(filePath, 'utf8');
     }
-    if (existingContent.includes('cybermes:') && (existingContent.includes('cybermes-mcp'))) {
-      result.status = 'unchanged';
-      result.details = 'Already up-to-date in YAML';
-      return result;
-    }
 
-    const cmdStr = JSON.stringify(client.definition.command);
-    const argsStr = JSON.stringify(client.definition.args);
-    const cybermesBlock = `  cybermes:\n    command: ${cmdStr}\n    args: ${argsStr}`;
+    const lines = existingContent ? existingContent.split(/\r?\n/) : [];
+    const existingRange = findYamlCybermesRange(lines);
+    const section = findYamlMcpServersSection(lines);
+    const targetLines = buildYamlCybermesLines(client.definition, existingRange ? existingRange.indent : '  ');
 
     let newContent = '';
-    if (existingContent.includes('mcp_servers:')) {
-      const lines = existingContent.split(/\r?\n/);
-      let inserted = false;
-      const updatedLines = [];
-      for (const line of lines) {
-        updatedLines.push(line);
-        if (!inserted && /^mcp_servers:\s*$/.test(line)) {
-          updatedLines.push(cybermesBlock);
-          inserted = true;
-        }
+    if (existingRange) {
+      const currentBlock = lines.slice(existingRange.start, existingRange.end).map(l => l.trimEnd()).join('\n');
+      const targetBlock = targetLines.join('\n');
+      if (currentBlock === targetBlock) {
+        result.status = 'unchanged';
+        result.details = 'Already up-to-date in YAML';
+        return result;
       }
-      if (!inserted) {
-        for (let i = 0; i < updatedLines.length; i++) {
-          if (updatedLines[i].includes('mcp_servers:')) {
-            updatedLines.splice(i + 1, 0, cybermesBlock);
-            inserted = true;
-            break;
-          }
-        }
+      const updated = [
+        ...lines.slice(0, existingRange.start),
+        ...targetLines,
+        ...lines.slice(existingRange.end),
+      ];
+      newContent = updated.join('\n').replace(/\n*$/, '\n');
+    } else if (section) {
+      const updated = [...lines];
+      if (/^mcp_servers:\s*(?:\{\s*\}|\[\s*\])/.test(updated[section.headerIdx])) {
+        updated[section.headerIdx] = 'mcp_servers:';
       }
-      newContent = updatedLines.join('\n');
+      updated.splice(section.headerIdx + 1, 0, ...targetLines);
+      newContent = updated.join('\n').replace(/\n*$/, '\n');
     } else {
       const prefix = existingContent ? (existingContent.endsWith('\n') ? '\n' : '\n\n') : '';
-      newContent = existingContent + prefix + `mcp_servers:\n${cybermesBlock}\n`;
+      newContent = existingContent + prefix + `mcp_servers:\n${targetLines.join('\n')}\n`;
     }
 
     if (!isDryRun) {
       const bak = createBackup(filePath);
-      const dir = path.dirname(filePath);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(filePath, newContent, 'utf8');
+      atomicWriteFile(filePath, newContent);
       result.status = 'injected';
       result.details = bak ? `Updated (backup: ${path.basename(bak)})` : 'Created config with mcp_servers.cybermes';
     } else {
@@ -256,26 +429,39 @@ function injectClientConfig(client, filePath, isDryRun) {
     if (fs.existsSync(filePath)) {
       existingContent = fs.readFileSync(filePath, 'utf8');
     }
-    if (existingContent.includes('[mcp_servers.cybermes]')) {
-      result.status = 'unchanged';
-      result.details = 'Already up-to-date in TOML';
-      return result;
-    }
 
-    const cmdStr = JSON.stringify(client.definition.command);
-    const argsArr = client.definition.args.map(a => JSON.stringify(a)).join(', ');
-    const block = `\n[mcp_servers.cybermes]\ncommand = ${cmdStr}\nargs = [${argsArr}]\n`;
+    const lines = existingContent ? existingContent.split(/\r?\n/) : [];
+    const existingRange = findTomlCybermesRange(lines);
+    const targetLines = buildTomlCybermesLines(client.definition);
+
+    let newContent = '';
+    if (existingRange) {
+      const currentBlock = lines.slice(existingRange.start, existingRange.end).map(l => l.trimEnd()).join('\n');
+      const targetBlock = targetLines.join('\n');
+      if (currentBlock === targetBlock) {
+        result.status = 'unchanged';
+        result.details = 'Already up-to-date in TOML';
+        return result;
+      }
+      const updated = [
+        ...lines.slice(0, existingRange.start),
+        ...targetLines,
+        ...lines.slice(existingRange.end),
+      ];
+      newContent = updated.join('\n').replace(/\n*$/, '\n');
+    } else {
+      const prefix = existingContent ? (existingContent.endsWith('\n') ? '\n' : '\n\n') : '';
+      newContent = existingContent + prefix + `${targetLines.join('\n')}\n`;
+    }
 
     if (!isDryRun) {
       const bak = createBackup(filePath);
-      const dir = path.dirname(filePath);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.appendFileSync(filePath, block, 'utf8');
+      atomicWriteFile(filePath, newContent);
       result.status = 'injected';
-      result.details = bak ? `Appended (backup: ${path.basename(bak)})` : 'Created config with [mcp_servers.cybermes]';
+      result.details = bak ? `Updated (backup: ${path.basename(bak)})` : 'Created config with [mcp_servers.cybermes]';
     } else {
       result.status = 'dry-run';
-      result.details = 'Would append TOML block';
+      result.details = 'Would inject TOML block';
     }
     return result;
   }
@@ -311,14 +497,14 @@ function removeClientConfig(client, filePath, isDryRun) {
     return result;
   }
 
-  if (client.type === 'json-mcp_servers') {
+  if (client.type === 'json-vscode-servers') {
     const json = safeReadJson(filePath);
-    if (!json || json._parseError || !json.mcp_servers || !json.mcp_servers.cybermes) {
+    if (!json || json._parseError || !json.servers || !json.servers.cybermes) {
       result.status = 'unchanged';
       result.details = 'Cybermes not present';
       return result;
     }
-    delete json.mcp_servers.cybermes;
+    delete json.servers.cybermes;
     if (!isDryRun) {
       const bak = createBackup(filePath);
       safeWriteJson(filePath, json, false);
@@ -326,7 +512,40 @@ function removeClientConfig(client, filePath, isDryRun) {
       result.details = bak ? `Cleaned (backup: ${path.basename(bak)})` : 'Removed';
     } else {
       result.status = 'dry-run';
-      result.details = 'Would remove mcp_servers.cybermes';
+      result.details = 'Would remove servers.cybermes';
+    }
+    return result;
+  }
+
+  if (client.type === 'json-mcp_servers' || client.type === 'json-opencode') {
+    const json = safeReadJson(filePath);
+    if (!json || json._parseError) {
+      result.status = 'unchanged';
+      result.details = 'Cybermes not present';
+      return result;
+    }
+    let removedAny = false;
+    if (json.mcp && json.mcp.cybermes) {
+      delete json.mcp.cybermes;
+      removedAny = true;
+    }
+    if (json.mcp_servers && json.mcp_servers.cybermes) {
+      delete json.mcp_servers.cybermes;
+      removedAny = true;
+    }
+    if (!removedAny) {
+      result.status = 'unchanged';
+      result.details = 'Cybermes not present';
+      return result;
+    }
+    if (!isDryRun) {
+      const bak = createBackup(filePath);
+      safeWriteJson(filePath, json, false);
+      result.status = 'removed';
+      result.details = bak ? `Cleaned (backup: ${path.basename(bak)})` : 'Removed';
+    } else {
+      result.status = 'dry-run';
+      result.details = 'Would remove mcp/mcp_servers cybermes entry';
     }
     return result;
   }
@@ -386,15 +605,18 @@ function removeClientConfig(client, filePath, isDryRun) {
       result.details = 'Unable to read YAML config file';
       return result;
     }
-    if (!content.includes('cybermes:')) {
+    const lines = content.split(/\r?\n/);
+    const range = findYamlCybermesRange(lines);
+    if (!range) {
       result.status = 'unchanged';
       result.details = 'Cybermes not present';
       return result;
     }
-    const cleaned = content.replace(/\n\s*cybermes:\s*\n\s*command:.*?\n\s*args:.*?(?=\n\S|\n\s*[a-zA-Z0-9_-]+:|$)/s, '');
+    const remaining = [...lines.slice(0, range.start), ...lines.slice(range.end)];
+    const cleaned = remaining.join('\n').replace(/\n{3,}/g, '\n\n').trim();
     if (!isDryRun) {
       const bak = createBackup(filePath);
-      fs.writeFileSync(filePath, cleaned.trim() + '\n', 'utf8');
+      atomicWriteFile(filePath, cleaned ? `${cleaned}\n` : '');
       result.status = 'removed';
       result.details = bak ? `Cleaned (backup: ${path.basename(bak)})` : 'Removed';
     } else {
@@ -413,15 +635,15 @@ function removeClientConfig(client, filePath, isDryRun) {
       result.details = 'Unable to read TOML config file';
       return result;
     }
-    if (!content.includes('[mcp_servers.cybermes]')) {
+    const { removed, content: cleaned } = removeTomlCybermes(content);
+    if (!removed) {
       result.status = 'unchanged';
       result.details = 'Cybermes not present';
       return result;
     }
-    const cleaned = content.replace(/\n*\[mcp_servers\.cybermes\][\s\S]*?(?=\n\[|$)/, '');
     if (!isDryRun) {
       const bak = createBackup(filePath);
-      fs.writeFileSync(filePath, cleaned.trim() + '\n', 'utf8');
+      atomicWriteFile(filePath, cleaned);
       result.status = 'removed';
       result.details = bak ? `Cleaned (backup: ${path.basename(bak)})` : 'Removed';
     } else {
@@ -450,12 +672,23 @@ function checkClientStatus(client, filePath) {
     return { client: client.name, path: filePath, installed: true, configured: hasCybermes, details: hasCybermes ? 'Configured' : 'Client detected (Cybermes missing)' };
   }
 
-  if (client.type === 'json-mcp_servers') {
+  if (client.type === 'json-vscode-servers') {
     const json = safeReadJson(filePath);
     if (json && json._parseError) {
       return { client: client.name, path: filePath, installed: true, configured: false, error: json._parseError, details: 'Corrupted JSON' };
     }
-    const hasCybermes = Boolean(json && json.mcp_servers && json.mcp_servers.cybermes);
+    const hasCybermes = Boolean(json && json.servers && json.servers.cybermes);
+    return { client: client.name, path: filePath, installed: true, configured: hasCybermes, details: hasCybermes ? 'Configured' : 'Client detected (Cybermes missing)' };
+  }
+
+  if (client.type === 'json-mcp_servers' || client.type === 'json-opencode') {
+    const json = safeReadJson(filePath);
+    if (json && json._parseError) {
+      return { client: client.name, path: filePath, installed: true, configured: false, error: json._parseError, details: 'Corrupted JSON' };
+    }
+    const hasCybermes = Boolean(
+      json && ((json.mcp && json.mcp.cybermes) || (json.mcp_servers && json.mcp_servers.cybermes))
+    );
     return { client: client.name, path: filePath, installed: true, configured: hasCybermes, details: hasCybermes ? 'Configured' : 'Client detected (Cybermes missing)' };
   }
 
@@ -478,10 +711,20 @@ function checkClientStatus(client, filePath) {
     return { client: client.name, path: filePath, installed: true, configured: hasCybermes, details: hasCybermes ? 'Configured' : 'Client detected (Cybermes missing)' };
   }
 
-  if (client.type === 'yaml-hermes' || client.type === 'toml-codex') {
+  if (client.type === 'yaml-hermes') {
     try {
       const content = fs.readFileSync(filePath, 'utf8');
-      const hasCybermes = content.includes('cybermes');
+      const hasCybermes = Boolean(findYamlCybermesRange(content.split(/\r?\n/)));
+      return { client: client.name, path: filePath, installed: true, configured: hasCybermes, details: hasCybermes ? 'Configured' : 'Client detected (Cybermes missing)' };
+    } catch (_) {
+      return { client: client.name, path: filePath, installed: true, configured: false, details: 'Read error' };
+    }
+  }
+
+  if (client.type === 'toml-codex') {
+    try {
+      const content = fs.readFileSync(filePath, 'utf8');
+      const hasCybermes = Boolean(findTomlCybermesRange(content.split(/\r?\n/)));
       return { client: client.name, path: filePath, installed: true, configured: hasCybermes, details: hasCybermes ? 'Configured' : 'Client detected (Cybermes missing)' };
     } catch (_) {
       return { client: client.name, path: filePath, installed: true, configured: false, details: 'Read error' };
@@ -493,6 +736,7 @@ function checkClientStatus(client, filePath) {
 
 module.exports = {
   createBackup,
+  atomicWriteFile,
   safeReadJson,
   safeWriteJson,
   injectClientConfig,
