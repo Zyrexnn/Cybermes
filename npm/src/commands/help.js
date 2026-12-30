@@ -8,8 +8,8 @@
 const { ANSI, printBanner, printHeader, printDivider } = require('../utils/ui');
 const { VERSION } = require('../utils/binary');
 
-function printGeneralHelp() {
-  printBanner('Autonomous Offensive Security & Diagnostic Model Context Protocol');
+function printGeneralHelp(options = {}) {
+  printBanner('Autonomous Offensive Security & Diagnostic Model Context Protocol', options);
 
   console.log(`  ${ANSI.bold}USAGE:${ANSI.reset}
     ${ANSI.cyan}npx cybermes-mcp${ANSI.reset} [command] [options/flags]
@@ -141,8 +141,9 @@ function printUpdateHelp() {
 `);
 }
 
-function runHelp(args = []) {
-  const sub = (args[0] || '').toLowerCase().replace(/^--?/, '');
+function runHelp(args = [], options = {}) {
+  const cleanArgs = (args || []).filter((a) => !a.startsWith('-'));
+  const sub = (cleanArgs[0] || '').toLowerCase();
   if (sub === 'install') {
     printInstallHelp();
   } else if (sub === 'doctor' || sub === 'status') {
@@ -152,7 +153,7 @@ function runHelp(args = []) {
   } else if (sub === 'update' || sub === 'upgrade') {
     printUpdateHelp();
   } else {
-    printGeneralHelp();
+    printGeneralHelp(options);
   }
 }
 

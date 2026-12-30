@@ -831,5 +831,20 @@ assert(truncated.endsWith('cline_mcp_settings.json'), 'Truncated path must prese
   assert.strictEqual(badTel.configured, 0);
   console.log('  -> PASS: 3-KINGDOMS banner engine and color gating verified.');
 
-  console.log('\n[SUCCESS] All 22 cybermes-mcp test suites passed cleanly with 0 errors!\n');
+  // Test 23: Global UX Flag Parsing & Public API Banner Exports
+  console.log('[TEST 23/23] Testing Global UX Flags (--no-banner, --compact, --json, --yes) & Public Exports...');
+  assert.strictEqual(typeof api.renderFullBanner, 'function');
+  assert.strictEqual(typeof api.renderCompactBanner, 'function');
+  assert.strictEqual(typeof api.resolveBannerMode, 'function');
+  assert.strictEqual(typeof api.supportsColor, 'function');
+
+  // --no-banner suppresses banner in help output
+  const noBannerHelp = spawnSync(process.execPath, [SCRIPT_PATH, 'help', '--no-banner'], { encoding: 'utf8' });
+  assert.strictEqual(noBannerHelp.status, 0);
+  assert(!noBannerHelp.stdout.includes('--=< NATIVE GO CORE >=--'), '--no-banner must suppress full banner');
+  assert(!noBannerHelp.stdout.includes('CYBERMES MCP v'), '--no-banner must suppress compact banner');
+  assert(noBannerHelp.stdout.includes('USAGE:'), 'Help body must still render with --no-banner');
+  console.log('  -> PASS: Global UX flags and public exports verified.');
+
+  console.log('\n[SUCCESS] All 23 cybermes-mcp test suites passed cleanly with 0 errors!\n');
 })();

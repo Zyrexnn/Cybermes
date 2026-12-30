@@ -8,6 +8,8 @@ const { injectClientConfig, removeClientConfig, checkClientStatus } = require('.
 const { loadConfig, saveConfig, setConfigValue, getConfigValue } = require('./utils/config-store');
 const { getOrDownloadBinary, findLocalDevBinary, pruneOldBinaries } = require('./utils/binary');
 const { checkUpdate, compareSemver, fetchLatestNpmVersion } = require('./utils/updater');
+const { renderFullBanner, renderCompactBanner, resolveBannerMode } = require('./utils/banner');
+const { supportsColor } = require('./utils/ui');
 const { runInstaller } = require('./commands/install');
 const { runDoctor } = require('./commands/doctor');
 const { runStatus } = require('./commands/status');
@@ -34,6 +36,10 @@ module.exports = {
   checkUpdate,
   compareSemver,
   fetchLatestNpmVersion,
+  renderFullBanner,
+  renderCompactBanner,
+  resolveBannerMode,
+  supportsColor,
   runInstaller,
   runDoctor,
   runStatus,
