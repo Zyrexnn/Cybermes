@@ -72,12 +72,14 @@ func (s *Server) handleEmailSecurity(ctx context.Context, request mcp.CallToolRe
 
 func (s *Server) renderMailsec(format string, report *mailsec.Report, savedPath string) (*mcp.CallToolResult, error) {
 	payload := map[string]any{
-		"domain":     report.Domain,
-		"spf":        report.SPF,
-		"dmarc":      report.DMARC,
-		"dkim":       report.DKIM,
-		"findings":   report.Findings,
-		"saved_path": savedPath,
+		"untrusted_target_content": true,
+		"content_security_note":    untrustedTargetContentNote,
+		"domain":                   report.Domain,
+		"spf":                      report.SPF,
+		"dmarc":                    report.DMARC,
+		"dkim":                     report.DKIM,
+		"findings":                 report.Findings,
+		"saved_path":               savedPath,
 	}
 	if format == "json" {
 		data, err := json.MarshalIndent(payload, "", "  ")
@@ -88,6 +90,7 @@ func (s *Server) renderMailsec(format string, report *mailsec.Report, savedPath 
 	}
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("# 📧 Email Security: `%s`\n\n", report.Domain))
+	sb.WriteString(fmt.Sprintf("> ⚠️ `[UNTRUSTED_TARGET_CONTENT]` %s\n\n", untrustedTargetContentNote))
 	sb.WriteString(fmt.Sprintf("- **SPF**: present=`%v` all=`%s`\n", report.SPF.Present, report.SPF.AllQualifier))
 	sb.WriteString(fmt.Sprintf("- **DMARC**: present=`%v` policy=`%s`\n", report.DMARC.Present, report.DMARC.Policy))
 	for _, d := range report.DKIM {

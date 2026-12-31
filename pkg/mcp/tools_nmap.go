@@ -140,6 +140,7 @@ func (s *Server) handleNmapScan(ctx context.Context, request mcp.CallToolRequest
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("### 🛰️ Nmap Port Scan Results: `%s`\n\n", res.Host))
+	sb.WriteString(fmt.Sprintf("> ⚠️ `[UNTRUSTED_TARGET_CONTENT]` %s\n\n", untrustedTargetContentNote))
 	sb.WriteString(fmt.Sprintf("- **Ports Scanned**: `%d`\n", res.PortsScanned))
 	sb.WriteString(fmt.Sprintf("- **Open Ports**: `%d`\n", len(res.OpenPorts)))
 	sb.WriteString(fmt.Sprintf("- **Engine Used**: `%s` (Completed in %d ms)\n", res.EngineUsed, res.DurationMs))

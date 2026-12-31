@@ -212,14 +212,16 @@ func (s *Server) handleRaceTest(ctx context.Context, request mcp.CallToolRequest
 	}
 
 	out := map[string]any{
-		"url":                  rawURL,
-		"method":               method,
-		"concurrency":          n,
-		"status_distribution":  statusCounts,
-		"unique_body_hashes":   len(uniqueBodies),
-		"success_2xx_count":    success2xx,
-		"potential_race":       success2xx > 1 || len(uniqueBodies) > 1,
-		"results":              results,
+		"untrusted_target_content": true,
+		"content_security_note":    untrustedTargetContentNote,
+		"url":                      rawURL,
+		"method":                   method,
+		"concurrency":              n,
+		"status_distribution":      statusCounts,
+		"unique_body_hashes":       len(uniqueBodies),
+		"success_2xx_count":        success2xx,
+		"potential_race":           success2xx > 1 || len(uniqueBodies) > 1,
+		"results":                  results,
 	}
 
 	savedRel := filepath.ToSlash(filepath.Join("recon", targetSlug, uniqueRawFilename("race", "json")))
@@ -243,6 +245,7 @@ func (s *Server) handleRaceTest(ctx context.Context, request mcp.CallToolRequest
 	if format == "markdown" {
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("# 🏁 Race Condition Test: `%s %s`\n\n", method, rawURL))
+		sb.WriteString(fmt.Sprintf("> ⚠️ `[UNTRUSTED_TARGET_CONTENT]` %s\n\n", untrustedTargetContentNote))
 		sb.WriteString(fmt.Sprintf("- **Concurrency**: `%d` | **2xx Count**: `%d` | **Unique Bodies**: `%d`\n", n, success2xx, len(uniqueBodies)))
 		sb.WriteString(fmt.Sprintf("- **Potential Race Anomaly**: `%v`\n", success2xx > 1 || len(uniqueBodies) > 1))
 		return mcp.NewToolResultText(sb.String()), nil
@@ -500,14 +503,17 @@ func (s *Server) handleIDORMatrix(ctx context.Context, request mcp.CallToolReque
 	}
 
 	out := map[string]any{
-		"target_slug": targetSlug,
-		"profile_a":   profileA,
-		"profile_b":   profileB,
-		"rows":        rows,
+		"untrusted_target_content": true,
+		"content_security_note":    untrustedTargetContentNote,
+		"target_slug":              targetSlug,
+		"profile_a":                profileA,
+		"profile_b":                profileB,
+		"rows":                     rows,
 	}
 	if format == "markdown" {
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("# 🪪 IDOR/BOLA Matrix (`%s` vs `%s`)\n\n", profileA, profileB))
+		sb.WriteString(fmt.Sprintf("> ⚠️ `[UNTRUSTED_TARGET_CONTENT]` %s\n\n", untrustedTargetContentNote))
 		sb.WriteString("| URL | Status A | Status B | Compare Verdict | Potential IDOR |\n| :--- | :---: | :---: | :--- | :---: |\n")
 		for _, r := range rows {
 			sb.WriteString(fmt.Sprintf("| `%s` | `%d` | `%d` | `%s` | `%v` |\n", r.URL, r.StatusA, r.StatusB, r.Verdict, r.PotentialIDOR))
