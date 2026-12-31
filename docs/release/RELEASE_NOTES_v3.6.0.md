@@ -38,7 +38,19 @@ Cybermes `v3.6.0` is a major security, verification, and capability upgrade expa
 - **Setup & Manager Hardening:** Replaced world-writable default ACL (`o::rwx`) with `0750`/`o::---` in `setup.sh`, enforced `chmod 700 .hermes` and `chmod 600` on sensitive files (`.env`, `.hermes/.env`, `.hermes/auth.json`, `.hermes/config.yaml`), restricted `chmod +x` to regular non-dot binaries, switched optional MCP installs to `npm ci --omit=dev` with pinned fallbacks (`a9751c7`), and removed `shell=IS_WINDOWS` plus added strict npm package validation in `scripts/mcp.py` (`7e9748b`).
 - **Auto-Approve, Windows NPX & Atomic Writes:** Restricted `DEFAULT_AUTO_APPROVE` to 5 read-only/local tools (`search_knowledge`, `list_skills`, `get_skill`, `validate_scope`, `filter_stream`), wrapped Windows `npx` launches with `cmd /c npx -y cybermes-mcp@latest`, fixed OpenCode `mcp.cybermes` status/uninstall handling, implemented atomic writes with POSIX permission preservation, hardened YAML (Hermes) & TOML (Codex) section-aware updates/removal (including nested `[mcp_servers.cybermes.env]`), and fixed `update.js` to explicitly refresh the release binary cache (`b4fcbbd`, `79dd6d0`, `beeb252`).
 - **New Clients & Node/Python Parity:** Added **VS Code (GitHub Copilot MCP)**, **Gemini CLI**, and **Kilo Code VS Code extension** fallback paths, and brought `scripts/setup_mcp.py` to full parity with `npm/` (`gemini`, `--global`/`-g`, `--all`, `@latest`, `bin/cybermes-mcp`) (`b4fcbbd`, `a300e92`).
-- **Tests & CI/CD:** Isolated `HOME`/`USERPROFILE`/`APPDATA` in `npm/test.js` (21 suites including mock-transport SHA-256 & full CLI E2E), added `tests/test_setup_mcp.py` (15 unit/E2E tests), expanded `.github/workflows/ci.yml` to run Python MCP tests, shell ACL guards, and dual-cwd Node checks (`af3a1cf`, `79eac5f`), and moved `NODE_AUTH_TOKEN` to job-level `env:` in `.github/workflows/mcp-release.yml` so the `if:` condition evaluates reliably on tag pushes.
+- **Tests & CI/CD:** Isolated `HOME`/`USERPROFILE`/`APPDATA` in `npm/test.js` (27 suites including mock-transport SHA-256, banner/NO_COLOR hygiene, JSON contracts, and full CLI E2E), added `tests/test_setup_mcp.py` (15 unit/E2E tests), expanded `.github/workflows/ci.yml` to run Python MCP tests, shell ACL guards, and dual-cwd Node checks (`af3a1cf`, `79eac5f`), and moved `NODE_AUTH_TOKEN` to job-level `env:` in `.github/workflows/mcp-release.yml` so the `if:` condition evaluates reliably on tag pushes.
+
+### 7. NPM CLI UX Overhaul, JSON Contracts & Community Docs
+- Added responsive pure 7-bit ASCII shield + `CYBERMES` wordmark banner engine and color-safe UI with `NO_COLOR` and `CYBERMES_NO_BANNER` hygiene (`npm/src/utils/banner.js`, `npm/src/utils/ui.js`).
+- Added global `--json`, `--compact`, `--no-banner`, and `--yes` CLI flags with deterministic JSON contracts across `status`, `doctor`, `tools`, `skills`, `config`, `update`, `install`, `uninstall`, and `help` (`f33a61e`, `bf5e286`, `75cebc1`, `2c0011a`).
+- Upgraded `install` and `uninstall` to a guided 3-step UX with fail-closed uninstall guards and hardened resilience against corrupted configs (`34c54f5`, `5409a72`, `cf63acc`).
+- Overhauled `help` with a 3-step guide, AI-agent quickstart, and `help --json` schema; updated community governance docs (Code of Conduct, Security Policy, Contributing, Discussions, and PR template) (`e1c9a63`).
+
+### 8. Prompt-Injection Defense & Release Pipeline Polish
+- Added directive #7 (Untrusted Target Content / indirect prompt-injection defense) directly to MCP server `instructions` in `pkg/mcp/server.go`.
+- Extended `[UNTRUSTED_TARGET_CONTENT]` envelopes/warnings to `cybermes_race_test`, `cybermes_idor_matrix`, `cybermes_nmap_scan` (markdown), `cybermes_email_security`, and subdomain DNS enrichment outputs.
+- Aligned required-argument validation in `handleTriagePrompt` (`pkg/mcp/prompts.go`) with the other MCP prompt templates.
+- Updated `.github/workflows/mcp-release.yml` to automatically attach `docs/release/RELEASE_NOTES_<tag>.md` as the GitHub Release body when present.
 
 ---
 

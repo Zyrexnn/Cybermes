@@ -67,11 +67,13 @@ func (s *Server) handleResolveSubdomains(ctx context.Context, request mcp.CallTo
 
 	records, savedPath := s.resolveSubdomainDNS(ctx, targetSlug, subs)
 	payload := map[string]any{
-		"target_slug":    targetSlug,
-		"total_resolved": len(records),
-		"dns_records":    records,
-		"dns_saved_path": savedPath,
-		"next_tool":      subdomainNextTool,
+		"untrusted_target_content": true,
+		"content_security_note":    untrustedTargetContentNote,
+		"target_slug":              targetSlug,
+		"total_resolved":           len(records),
+		"dns_records":              records,
+		"dns_saved_path":           savedPath,
+		"next_tool":                subdomainNextTool,
 	}
 	if format == "json" {
 		data, err := json.MarshalIndent(payload, "", "  ")
@@ -82,6 +84,7 @@ func (s *Server) handleResolveSubdomains(ctx context.Context, request mcp.CallTo
 	}
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("# 🔎 Subdomain DNS Records: `%s`\n\n", targetSlug))
+	sb.WriteString(fmt.Sprintf("> ⚠️ `[UNTRUSTED_TARGET_CONTENT]` %s\n\n", untrustedTargetContentNote))
 	sb.WriteString(fmt.Sprintf("- **Resolved**: `%d`\n", len(records)))
 	if savedPath != "" {
 		sb.WriteString(fmt.Sprintf("- **Saved**: `%s`\n", savedPath))

@@ -168,9 +168,12 @@ func (s *Server) handleHuntPrompt(ctx context.Context, request mcp.GetPromptRequ
 }
 
 func (s *Server) handleTriagePrompt(ctx context.Context, request mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
-	target := request.Params.Arguments["target"]
-	vulnType := request.Params.Arguments["vulnerability_type"]
-	rawObs := request.Params.Arguments["raw_observation"]
+	target := strings.TrimSpace(request.Params.Arguments["target"])
+	vulnType := strings.TrimSpace(request.Params.Arguments["vulnerability_type"])
+	rawObs := strings.TrimSpace(request.Params.Arguments["raw_observation"])
+	if target == "" || vulnType == "" || rawObs == "" {
+		return nil, fmt.Errorf("missing required arguments 'target', 'vulnerability_type', and 'raw_observation'")
+	}
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("## 🔍 Cybermes Zero-False-Positive Triage Checklist\n\n"))
